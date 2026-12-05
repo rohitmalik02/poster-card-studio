@@ -178,10 +178,11 @@ async function setPoster(src, { persist = true, keepAccent = false } = {}) {
    poster's height into three sections, each with an optional heading and free text. Any section can be set in big
    type for the WTF moments. Three grounds: the blurred poster, paper, or a solid colour from the poster. */
 const TWIST_BGS = { blur: { name: "Blurred poster" }, paper: { name: "Paper", note: "clean off-white" }, solid: { name: "Solid colour", note: "from the poster" } };
+const TWIST_BIG = { auto: "Auto", accent: "Accent", white: "White", black: "Black" };
 const PAPER = "#f1ede4", PAPER_INK = "20,20,20", HEX = /^#[0-9a-f]{6}$/i;
 const isTwist = () => state.kind === "twist";
 function newTwist(bg = "blur") {
-  return { bg: bg === "paper" || bg === "solid" ? bg : "blur", solid: "", labels: true, sections: [ // no consts here: the initial state calls this
+  return { bg: bg === "paper" || bg === "solid" ? bg : "blur", solid: "", labels: true, bigColor: "auto", sections: [ // no consts here: the initial state calls this
     { label: "The setup", text: "What the film looks like it's about.", big: false },
     { label: "The plot", text: "Where it starts to feel off.", big: false },
     { label: "The twist", text: "WTF.", big: true }] };
@@ -189,15 +190,18 @@ function newTwist(bg = "blur") {
 function normTwist(t) {
   const d = newTwist(t && t.bg); if (!t || typeof t !== "object" || Array.isArray(t)) return d;
   const secs = Array.isArray(t.sections) ? t.sections : [];
-  return { bg: d.bg, solid: HEX.test(t.solid || "") ? t.solid : "", labels: t.labels !== false,
+  return { bg: d.bg, solid: HEX.test(t.solid || "") ? t.solid : "", labels: t.labels !== false, bigColor: TWIST_BIG[t.bigColor] ? t.bigColor : "auto",
     sections: d.sections.map((def, i) => { const x = secs[i] && typeof secs[i] === "object" ? secs[i] : {};
       return { label: typeof x.label === "string" ? x.label : def.label, text: typeof x.text === "string" ? x.text : def.text, big: typeof x.big === "boolean" ? x.big : def.big }; }) };
 }
 const relLum = hex => { const [r, g, b] = hexToRgb(hex).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
 const contrast = (a, b) => { const x = relLum(a), y = relLum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
 const inkHex = () => "#" + INK.split(",").map(v => (+v).toString(16).padStart(2, "0")).join("");
-// The solid ground: a colour picked in the panel, or the poster's leading colour.
-const twistSolid = () => state.twist.solid || (state.palette || []).find(h => h !== "#f3ead8") || state.accent || "#3a3a44";
+// The solid ground: a colour picked in the panel, or the poster's leading colour. Palette colours are lightened for
+// use as accents; as a ground they are taken back to mid lightness, which keeps the colour rich and lets white big type read.
+const groundOf = hex => { const [h, s, l] = rgbToHsl(...hexToRgb(hex)); return hslToHex(h, s, Math.min(l, 0.46)); };
+const solidChoices = () => [...new Set((state.palette || []).filter(h => h !== "#f3ead8").map(groundOf))];
+const twistSolid = () => state.twist.solid || solidChoices()[0] || groundOf(state.accent || "#3a3a44");
 const twistGround = () => (state.twist.bg === "paper" ? PAPER : state.twist.bg === "solid" ? twistSolid() : null);
 // Move a colour's lightness away from the ground until it reads (contrast 3:1, enough for large type).
 function readableOn(hex, ground) {
@@ -214,8 +218,9 @@ function drawTwist(ctx, W, H) {
   if (t.bg === "paper") big = acc = readableOn(state.accent, ground);
   else if (ground && contrast(state.accent, ground) < 3) {
     acc = light ? inkHex() : readableOn(state.accent, ground);
-    big = light ? (contrast("#ffffff", ground) >= 2.3 ? "#ffffff" : inkHex()) : acc;
+    big = light ? (contrast("#ffffff", ground) >= 2 ? "#ffffff" : inkHex()) : acc;
   }
+  big = { accent: acc, white: "#ffffff", black: "#141414" }[t.bigColor] || big;
   state.accent = acc;
   try {
     const pad = Math.round(Math.min(W, H) * 0.075), wide = W > H * 1.15, gap = Math.round(H * 0.035);
@@ -1570,7 +1575,7 @@ function renderTwistPanel() {
   if (t.bg === "solid") {
     const sf = elt("div", "field"); sf.append(elt("span", "lbl", "Colour"));
     const sw = elt("div", "swatches"), cur = twistSolid();
-    for (const hex of (state.palette || []).filter(h => h !== "#f3ead8")) {
+    for (const hex of solidChoices()) {
       const b = elt("button"); b.type = "button"; b.style.background = hex; b.title = hex; b.setAttribute("aria-label", `Background ${hex}`);
       b.setAttribute("aria-pressed", String(hex === cur)); b.addEventListener("click", () => { state.twist.solid = hex; redo(); }); sw.append(b);
     }
@@ -1579,6 +1584,14 @@ function renderTwistPanel() {
     sf.append(sw); box.append(sf);
   }
 
+  if (t.sections.some(s => s.big)) {
+    const cf = elt("div", "field"), cs = elt("div", "seg"); cf.append(elt("span", "lbl", "Big type colour"));
+    for (const [id, name] of Object.entries(TWIST_BIG)) {
+      const b = elt("button"); b.type = "button"; b.setAttribute("aria-pressed", String((t.bigColor || "auto") === id)); b.textContent = name;
+      b.addEventListener("click", () => { state.twist.bigColor = id; redo(); }); cs.append(b);
+    }
+    cf.append(cs); box.append(cf);
+  }
   const tg = elt("div", "toggles"), tl = elt("label"), cb = elt("input"); cb.type = "checkbox"; cb.checked = t.labels;
   cb.addEventListener("change", () => { state.twist.labels = cb.checked; redo(); });
   tl.append(cb, document.createTextNode(" Section headings")); tg.append(tl); box.append(tg);
@@ -1838,6 +1851,28 @@ function setMode(m) {
 }
 document.querySelectorAll("#modeSeg button").forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
+// A first visit (or a browser still on the stock example slides) opens the default post, default-project.js, once.
+// Anything the visitor made themselves (an uploaded poster clears a slide's sample flag) is never replaced.
+const DEFAULT_SEEN = "poster-card-studio:default:v1";
+async function seedDefaultProject(saved) {
+  const stock = !saved || !Array.isArray(saved.slides) || !saved.slides.length || saved.slides.every(sl => sl && sl.sample);
+  try { if (!stock || localStorage.getItem(DEFAULT_SEEN)) return false; localStorage.setItem(DEFAULT_SEEN, "1"); if (!localStorage.getItem(DEFAULT_SEEN)) return false; } catch (e) { return false; }
+  const p = await new Promise(res => {
+    const s = document.createElement("script"); s.src = "default-project.js";
+    s.onload = () => res(window.DEFAULT_PROJECT || null); s.onerror = () => res(null); document.head.appendChild(s);
+  });
+  if (!p || checkProject(p)) return false;
+  try {
+    await idbClear();
+    for (const [k, v] of Object.entries(p.images)) await idbPut(k, v);
+    localStorage.setItem(DECK_KEY, JSON.stringify({ cur: 0, slides: p.deck.slides }));
+    localStorage.setItem(STORE_KEY, JSON.stringify(p.look));
+    if (p.cover) localStorage.setItem(COVER_KEY, JSON.stringify(p.cover)); else localStorage.removeItem(COVER_KEY);
+    localStorage.setItem(MODE_KEY, "carousel");
+  } catch (e) { return false; }
+  frozen = true; window.Cover?.hold(); window.Kit?.hold(); location.reload(); return true;
+}
+
 async function boot() {
   let mode = "carousel"; try { mode = localStorage.getItem(MODE_KEY) || "carousel"; } catch (e) { /* ignore */ }
   document.body.dataset.mode = mode;
@@ -1850,6 +1885,7 @@ async function boot() {
 
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(DECK_KEY) || "null"); } catch (e) { /* ignore */ }
+  if (await seedDefaultProject(saved)) return; // reloading into the default post
   if (saved && Array.isArray(saved.slides) && saved.slides.length) { deck = saved.slides; cur = Math.min(saved.cur || 0, deck.length - 1); }
   else {
     deck = [{ id: uid(), ...pick(state) }]; cur = 0;
