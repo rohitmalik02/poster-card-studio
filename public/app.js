@@ -1853,9 +1853,14 @@ document.querySelectorAll("#modeSeg button").forEach(b => b.addEventListener("cl
 
 // A first visit (or a browser still on the stock example slides) opens the default post, default-project.js, once.
 // Anything the visitor made themselves (an uploaded poster clears a slide's sample flag) is never replaced.
-const DEFAULT_SEEN = "poster-card-studio:default:v1";
+// Bump the key when the default post changes. A browser still showing an earlier default post, untouched, gets the new one;
+// OLD_DEFAULTS holds a fingerprint of each earlier default's slides (ids, titles, backgrounds and section words).
+const DEFAULT_SEEN = "poster-card-studio:default:v2", OLD_DEFAULTS = ["994dl0n4~Shutter Island~Plot twist~blur~The setup|A U.S. Marshal sails to an island asylum to find a patient who vanished from a locked room.|false~The plot|A storm cuts the island off. The doctors stop giving straight answers. He stops sleeping.|false~The twist|WTF.|true\nvm7fy5kb~Andhadhun~Plot twist~paper~The setup|A “blind” pianist walks into a murder he isn’t supposed to have seen.|false~The plot|Then everyone in the room starts lying to him, and he starts lying back.|false~The twist|WTF.|true\nrhw2z2ps~You Can See Everything~Plot twist~solid~The setup|WTF.|true~The plot|WTF.|true~The twist|I don't know what's real anymore.|true"];
+const slidePrint = sl => [sl.id, sl.title, sl.kicker, sl.twist && sl.twist.bg, ...((sl.twist && sl.twist.sections) || []).map(x => `${x.label}|${x.text}|${!!x.big}`)].join("~");
 async function seedDefaultProject(saved) {
-  const stock = !saved || !Array.isArray(saved.slides) || !saved.slides.length || saved.slides.every(sl => sl && sl.sample);
+  const slides = saved && Array.isArray(saved.slides) ? saved.slides : [];
+  const oldDefault = slides.length > 0 && OLD_DEFAULTS.includes(slides.map(sl => slidePrint(sl || {})).join("\n"));
+  const stock = !slides.length || slides.every(sl => sl && sl.sample) || oldDefault;
   try { if (!stock || localStorage.getItem(DEFAULT_SEEN)) return false; localStorage.setItem(DEFAULT_SEEN, "1"); if (!localStorage.getItem(DEFAULT_SEEN)) return false; } catch (e) { return false; }
   const p = await new Promise(res => {
     const s = document.createElement("script"); s.src = "default-project.js";
@@ -1868,6 +1873,7 @@ async function seedDefaultProject(saved) {
     localStorage.setItem(DECK_KEY, JSON.stringify({ cur: 0, slides: p.deck.slides }));
     localStorage.setItem(STORE_KEY, JSON.stringify(p.look));
     if (p.cover) localStorage.setItem(COVER_KEY, JSON.stringify(p.cover)); else localStorage.removeItem(COVER_KEY);
+    if (p.kit) localStorage.setItem(KIT_KEY, JSON.stringify(p.kit));
     localStorage.setItem(MODE_KEY, "carousel");
   } catch (e) { return false; }
   frozen = true; window.Cover?.hold(); window.Kit?.hold(); location.reload(); return true;
