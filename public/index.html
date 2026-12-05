@@ -118,11 +118,12 @@
       </details>
 
       <details class="cover-hide" open>
-        <summary>Template</summary>
+        <summary>Template <span class="tag">New: plot twist</span></summary>
         <div class="sec">
           <div class="field"><span class="lbl">This slide is a</span><div class="seg" id="kindSeg"></div></div>
           <div class="sec-inner swap-only" id="swapCtl"></div>
           <input type="file" id="swapFile" accept="image/*" hidden>
+          <div class="sec-inner twist-only" id="twistCtl"></div>
         </div>
       </details>
 
@@ -161,7 +162,7 @@
             <label for="rating">Your rating <output id="ratingOut"></output></label>
             <input type="range" id="rating" data-k="rating" min="0" max="5" step="0.5">
           </div>
-          <div class="field">
+          <div class="field no-twist">
             <label for="blurb">Why watch it</label>
             <textarea id="blurb" data-k="blurb"></textarea>
             <div class="textmeta"><button class="linkbtn" id="highlight" type="button" title="Select a phrase above, then click">Highlight selection</button><span id="wc"></span></div>
@@ -195,7 +196,7 @@
             <label><input type="checkbox" id="showMeta" data-k="show.meta"> Year &amp; credits</label>
             <label><input type="checkbox" id="showCast" data-k="show.cast"> Cast</label>
             <label class="film-only"><input type="checkbox" id="showStars" data-k="show.stars"> Stars</label>
-            <label><input type="checkbox" id="showBlurb" data-k="show.blurb"> Paragraph</label>
+            <label class="no-twist"><input type="checkbox" id="showBlurb" data-k="show.blurb"> Paragraph</label>
             <label><input type="checkbox" id="showHandle" data-k="show.handle"> Handle</label>
           </div>
           <div class="field"><span class="lbl">Director credit</span><div class="seg" id="directorInSeg"></div></div>

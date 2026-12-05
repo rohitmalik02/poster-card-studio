@@ -81,7 +81,7 @@ let state = Object.assign(clone(LOOK_DEFAULTS), {
   ...SAMPLES["before-sunrise"],
   handle: "@yourhandle", handlePos: "with", directorIn: "billing",
   show: { kicker: true, meta: true, stars: true, blurb: true, handle: true, cast: true },
-  accent: "#e9b65a", palette: [],
+  accent: "#e9b65a", palette: [], twist: newTwist(),
 });
 let posterCanvas = null;   // 2:3 crop of the uploaded poster
 let bgImage = null;        // optional separate backdrop image
@@ -173,11 +173,125 @@ async function setPoster(src, { persist = true, keepAccent = false } = {}) {
   renderSwatches(); schedule();
 }
 
+/* ---------------- plot twist template ----------------
+   The poster on the left; on the right a dimension rail (|<->| marks, as in the "level of drunk" meme) splits the
+   poster's height into three sections, each with an optional heading and free text. Any section can be set in big
+   type for the WTF moments. Three grounds: the blurred poster, paper, or a solid colour from the poster. */
+const TWIST_BGS = { blur: { name: "Blurred poster" }, paper: { name: "Paper", note: "clean off-white" }, solid: { name: "Solid colour", note: "from the poster" } };
+const PAPER = "#f1ede4", PAPER_INK = "20,20,20", HEX = /^#[0-9a-f]{6}$/i;
+const isTwist = () => state.kind === "twist";
+function newTwist(bg = "blur") {
+  return { bg: bg === "paper" || bg === "solid" ? bg : "blur", solid: "", labels: true, sections: [ // no consts here: the initial state calls this
+    { label: "The setup", text: "What the film looks like it's about.", big: false },
+    { label: "The plot", text: "Where it starts to feel off.", big: false },
+    { label: "The twist", text: "WTF.", big: true }] };
+}
+function normTwist(t) {
+  const d = newTwist(t && t.bg); if (!t || typeof t !== "object" || Array.isArray(t)) return d;
+  const secs = Array.isArray(t.sections) ? t.sections : [];
+  return { bg: d.bg, solid: HEX.test(t.solid || "") ? t.solid : "", labels: t.labels !== false,
+    sections: d.sections.map((def, i) => { const x = secs[i] && typeof secs[i] === "object" ? secs[i] : {};
+      return { label: typeof x.label === "string" ? x.label : def.label, text: typeof x.text === "string" ? x.text : def.text, big: typeof x.big === "boolean" ? x.big : def.big }; }) };
+}
+const relLum = hex => { const [r, g, b] = hexToRgb(hex).map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (a, b) => { const x = relLum(a), y = relLum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+const inkHex = () => "#" + INK.split(",").map(v => (+v).toString(16).padStart(2, "0")).join("");
+// The solid ground: a colour picked in the panel, or the poster's leading colour.
+const twistSolid = () => state.twist.solid || (state.palette || []).find(h => h !== "#f3ead8") || state.accent || "#3a3a44";
+const twistGround = () => (state.twist.bg === "paper" ? PAPER : state.twist.bg === "solid" ? twistSolid() : null);
+// Move a colour's lightness away from the ground until it reads (contrast 3:1, enough for large type).
+function readableOn(hex, ground) {
+  const darken = relLum(ground) > 0.3; let [h, s, l] = rgbToHsl(...hexToRgb(hex)), out = hex;
+  for (let i = 0; i < 25 && contrast(out, ground) < 3; i++) { l = Math.max(0, Math.min(1, l + (darken ? -0.04 : 0.04))); out = hslToHex(h, s, l); }
+  return out;
+}
+
+function drawTwist(ctx, W, H) {
+  const p = P(), t = state.twist, ground = twistGround(), light = !!ground && relLum(ground) > 0.3, keep = state.accent;
+  // ink, the big-type colour, and an accent (eyebrow, rule, highlights) that reads on this ground
+  let big = state.accent, acc = state.accent;
+  if (light) { const [h, s] = rgbToHsl(...hexToRgb(ground)); INK = t.bg === "paper" ? PAPER_INK : hexToRgb(hslToHex(h, Math.min(s, 0.6), 0.09)).join(","); }
+  if (t.bg === "paper") big = acc = readableOn(state.accent, ground);
+  else if (ground && contrast(state.accent, ground) < 3) {
+    acc = light ? inkHex() : readableOn(state.accent, ground);
+    big = light ? (contrast("#ffffff", ground) >= 2.3 ? "#ffffff" : inkHex()) : acc;
+  }
+  state.accent = acc;
+  try {
+    const pad = Math.round(Math.min(W, H) * 0.075), wide = W > H * 1.15, gap = Math.round(H * 0.035);
+    const top = buildTop(ctx, W - 2 * pad, { maxLines: 2, cap: 112, rule: true });
+    let ph = (H - 2 * pad - top.h - gap) * +state.poster.scale, pw = ph * 2 / 3;
+    const maxPw = (W - 2 * pad) * (wide ? 0.34 : 0.46);
+    if (pw > maxPw) { pw = maxPw; ph = pw * 1.5; }
+    const y0 = Math.max(pad, Math.round((H - (top.h + gap + ph)) / 2)), px = pad, py = y0 + top.h + gap;
+    drawBlock(ctx, top, pad, y0, "left");
+    drawPoster(ctx, px, py, pw, ph, posterCanvas, ground ? { glow: false, shadow: light ? 0.45 : 0.8 } : {});
+
+    const rx = px + pw + 40, tx = rx + 36, tw = Math.min(W - pad - tx, 640);
+    const LAB = 16, LGAP = 14, SPAD = 22;
+    const secs = t.sections.map(s => ({ big: !!s.big, label: t.labels ? (s.label || "").trim() : "", text: (s.text || "").trim() }));
+    // big type: as large as fits the column in three lines, then scaled down together if the rail runs out of room
+    const natural = secs.map(s => (s.big && s.text ? fitTitle(ctx, upper(s.text), tw, 3, 150, 30, p.title).size : 0));
+    const layoutAt = (bodySize, g) => secs.map((s, i) => {
+      let h = s.label ? LAB + (s.text ? LGAP : 0) : 0, block = null;
+      if (s.text && s.big) {
+        const f = fitTitle(ctx, upper(s.text), tw, 3, Math.max(30, Math.round(natural[i] * g)), 30, p.title), lh = f.size * Math.max(0.95, p.title.lh);
+        block = { ...f, lh, h: f.lines.length * lh };
+      } else if (s.text) {
+        ctx.font = fontStr(p.body, bodySize); const wr = wrapRich(ctx, parseRich(s.text), tw), lh = bodySize * p.body.lh;
+        block = { ...wr, size: bodySize, lh, h: (wr.lines.length - 1) * lh + bodySize };
+      }
+      if (block) h += block.h;
+      return { ...s, block, need: h + 2 * SPAD };
+    });
+    const minShare = ph * 0.14, minBody = Math.round(p.body.max * 0.8), total = L => L.reduce((a, s) => a + Math.max(s.need, minShare), 0);
+    let L = null;
+    fit: for (const g of [1, 0.9, 0.8, 0.7, 0.6, 0.5]) for (let b = p.body.max; b >= minBody; b--) { L = layoutAt(b, g); if (total(L) <= ph) break fit; }
+    const needs = L.map(s => Math.max(s.need, minShare)), sum = needs.reduce((a, b) => a + b, 0);
+    if (sum > ph) tooLong = true;
+    // spare height goes to each section in proportion to what it holds, so the marks follow the words
+    const ys = [py]; needs.forEach(n => ys.push(ys[ys.length - 1] + (sum > ph ? n * ph / sum : n + (ph - sum) * n / sum)));
+
+    const line = ink(0.9), a = 11;
+    ctx.save();
+    for (const y of ys) {
+      ctx.strokeStyle = ink(0.45); ctx.lineWidth = 1.5; ctx.setLineDash([4, 6]);
+      ctx.beginPath(); ctx.moveTo(px + pw + 10, y); ctx.lineTo(rx, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = line; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(rx - 14, y); ctx.lineTo(rx + 14, y); ctx.stroke();
+    }
+    L.forEach((s, i) => {
+      const y1 = ys[i] + 4, y2 = ys[i + 1] - 4, c = s.big ? big : line;
+      ctx.strokeStyle = c; ctx.fillStyle = c; ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.moveTo(rx, y1 + a); ctx.lineTo(rx, y2 - a); ctx.stroke();
+      for (const [y, d] of [[y1, 1], [y2, -1]]) { ctx.beginPath(); ctx.moveTo(rx, y); ctx.lineTo(rx - a * 0.55, y + d * a * 1.3); ctx.lineTo(rx + a * 0.55, y + d * a * 1.3); ctx.closePath(); ctx.fill(); }
+    });
+    ctx.restore();
+
+    L.forEach((s, i) => {
+      const content = s.need - 2 * SPAD; let y = ys[i] + Math.max(SPAD / 2, (ys[i + 1] - ys[i] - content) / 2);
+      if (s.label) { capsLabel(ctx, s.label, tx, y, LAB, s.big ? big : ink(0.55), "left"); y += LAB + (s.text ? LGAP : 0); }
+      if (!s.block) return;
+      if (s.big) {
+        const b = s.block; ctx.save(); ctx.font = fontStr(p.title, b.size); setTitleTracking(ctx, p.title, b.size);
+        ctx.fillStyle = big; ctx.textAlign = "left"; ctx.textBaseline = "alphabetic"; const ch = capHeight(ctx);
+        b.lines.forEach((ln, j) => ctx.fillText(ln, tx, y + j * b.lh + b.lh / 2 + ch / 2));
+        ctx.restore(); clearTracking(ctx);
+      } else drawRich(ctx, s.block, tx, y, "left", ink(0.9));
+    });
+
+    const hd = state.show.handle && state.handlePos === "with" && (state.handle || "").trim();
+    if (hd) {
+      ctx.font = fontStr(p.label, 18); ctx.fillStyle = ink(0.5); ctx.textBaseline = "alphabetic";
+      drawTracked(ctx, hd, W - pad, Math.min(H - Math.round(pad * 0.6), py + ph + 72), p.label.track * 0.4, 18, "right");
+    }
+  } finally { state.accent = keep; }
+}
+
 /* ---------------- carousel deck ----------------
    Each slide keeps its own words, poster, backdrop still and accent; the look is shared.
    The current slide's words live in `state` (so every control keeps working); the rest wait in `deck`. */
 const DECK_KEY = "poster-card-studio:deck:v1";
-const CONTENT_KEYS = ["sample", "kicker", "title", "year", "director", "cast", "runtime", "genre", "rating", "blurb", "accent", "palette", "reelLine", "reasons", "trivia", "kind", "swap"];
+const CONTENT_KEYS = ["sample", "kicker", "title", "year", "director", "cast", "runtime", "genre", "rating", "blurb", "accent", "palette", "reelLine", "reasons", "trivia", "kind", "swap", "twist"];
 const TEXT_DEFAULTS = ["cast", "reelLine", "reasons", "trivia"]; // optional fields slides saved earlier may lack
 const uid = () => Math.random().toString(36).slice(2, 10);
 const pick = o => Object.fromEntries(CONTENT_KEYS.map(k => [k, clone(o[k] ?? null)]));
@@ -194,7 +308,8 @@ function loadSlide(i) {
   for (const k of CONTENT_KEYS) if (sl[k] !== undefined) state[k] = clone(sl[k]); else if (TEXT_DEFAULTS.includes(k)) state[k] = ""; // fields newer than the slide
   if (!state.accent) state.accent = "#e9b65a";
   if (!Array.isArray(state.palette)) state.palette = [];
-  state.kind = sl.kind === "swap" ? "swap" : "film"; state.swap = normSwap(sl.swap); // slides from before the swap template are films
+  state.kind = sl.kind === "swap" || sl.kind === "twist" ? sl.kind : "film"; state.swap = normSwap(sl.swap); // slides from before the templates are films
+  state.twist = normTwist(sl.twist);
   const im = imgs.get(sl.id) || {};
   posterCanvas = im.poster || null; bgImage = im.bg || null; baseColor = im.base || "#141216";
 }
@@ -225,7 +340,7 @@ function addSlide() {
   const sw = newSwap(state.swap?.style); sw.likedLabel = state.swap?.likedLabel ?? sw.likedLabel; sw.watchLabel = state.swap?.watchLabel ?? sw.watchLabel;
   deck.splice(cur + 1, 0, { id: uid(), sample: null, kicker: state.kicker, title: "New film", year: "", director: "", runtime: "", genre: "",
     rating: 0, blurb: "Why it's worth watching, in one or two lines.", cast: "", reelLine: "", reasons: "", trivia: "", accent: state.accent, palette: state.palette,
-    kind: state.kind, swap: sw });
+    kind: state.kind, swap: sw, twist: newTwist(state.twist?.bg) });
   selectSlide(cur + 1);
   toast("Slide added. Drop a poster on it.");
 }
@@ -474,6 +589,9 @@ function getGrain() {
 
 /* ---------------- text blocks ---------------- */
 const P = () => PRESETS[state.preset] || PRESETS.criterion;
+// Text ink as "r,g,b". White on every backdrop; the plot twist's paper and light solid grounds switch it to a dark ink.
+let INK = "255,255,255";
+const ink = a => `rgba(${INK},${a})`, inkIsWhite = () => INK === "255,255,255";
 
 function metaText() {
   const dir = state.directorIn === "top" ? state.director : "";
@@ -514,7 +632,7 @@ function buildTop(ctx, width, { maxLines = 2, cap = 120, rule = false } = {}) {
     ctx.font = fontStr(p.label, 19);
     let txt = meta.toUpperCase(); const tr = p.label.track * 0.6;
     while (trackedWidth(ctx, txt, tr, 19) > width && txt.includes("·")) txt = txt.slice(0, txt.lastIndexOf("·")).trim();
-    h += 24; items.push({ kind: "label", text: txt, size: 19, color: "rgba(255,255,255,0.72)", track: tr, y: h }); h += 19;
+    h += 24; items.push({ kind: "label", text: txt, size: 19, color: ink(0.72), track: tr, y: h }); h += 19;
   }
   if (rule) { h += 34; items.push({ kind: "rule", y: h }); h += 3; }
   return { h, items };
@@ -560,12 +678,12 @@ function drawBlock(ctx, block, x, y, align) {
     } else if (it.kind === "title") {
       ctx.save();
       ctx.font = fontStr(p.title, it.size); setTitleTracking(ctx, p.title, it.size);
-      ctx.fillStyle = "#ffffff"; ctx.textAlign = align;
-      ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 30 * K; ctx.shadowOffsetY = 4 * K;
+      ctx.fillStyle = ink(1); ctx.textAlign = align;
+      if (inkIsWhite()) { ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 30 * K; ctx.shadowOffsetY = 4 * K; }
       const ch = capHeight(ctx);
       it.lines.forEach((ln, i) => {
         const base = top + i * it.lh + it.lh / 2 + ch / 2;
-        if (state.chrome) drawChromeText(ctx, ln, x, base, it.size, ch, align, i === 0);
+        if (state.chrome && inkIsWhite()) drawChromeText(ctx, ln, x, base, it.size, ch, align, i === 0);
         else ctx.fillText(ln, x, base);
       });
       ctx.restore(); clearTracking(ctx);
@@ -848,9 +966,16 @@ function render(canvas, outW) {
   canvas.width = Math.round(W * K); canvas.height = Math.round(H * K);
   const ctx = canvas.getContext("2d");
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  drawBackdrop(ctx);
+  INK = "255,255,255";
+  const ground = isTwist() ? twistGround() : null;
+  if (ground) { ctx.fillStyle = ground; ctx.fillRect(0, 0, canvas.width, canvas.height); } else drawBackdrop(ctx);
   drawGrain(ctx);
   ctx.setTransform(K, 0, 0, K, 0, 0);
+  if (isTwist()) {
+    if (!ground) drawShades(ctx, W, H, "stacked");
+    try { drawTwist(ctx, W, H); drawCornerHandle(ctx, W, H); } finally { INK = "255,255,255"; }
+    return "twist";
+  }
   if (isSwap()) { drawShades(ctx, W, H, "stacked"); drawSwap(ctx, W, H); drawCornerHandle(ctx, W, H); return "swap"; }
   const plan = planLayout(ctx, W, H);
   drawShades(ctx, W, H, plan.shade);
@@ -865,7 +990,7 @@ function drawCornerHandle(ctx, W, H) {
   if (!text || !HANDLE_POS[pos] || pos === "with") return;
   const m = Math.round(Math.min(W, H) * 0.035), size = 18;
   const align = pos[1] === "l" ? "left" : pos[1] === "r" ? "right" : "center";
-  ctx.font = fontStr(P().label, size); ctx.fillStyle = "rgba(255,255,255,0.55)"; ctx.textBaseline = "alphabetic";
+  ctx.font = fontStr(P().label, size); ctx.fillStyle = ink(0.55); ctx.textBaseline = "alphabetic";
   const y = pos[0] === "t" ? m + capHeight(ctx) : H - m;
   drawTracked(ctx, text, align === "left" ? m : align === "right" ? W - m : W / 2, y, P().label.track * 0.4, size, align);
 }
@@ -1178,7 +1303,7 @@ function renderPreview() {
   const used = render(preview, cw * dpr);
   const slideInfo = document.body.dataset.mode === "carousel" ? ` · slide <b>${cur + 1}/${deck.length}</b>` : "";
   document.getElementById("specs").innerHTML =
-    `<b>${state.ratio}</b> ${R.name} · ${used === "swap" ? "Swap " + SWAP_STYLES[state.swap.style].name : LAYOUTS[used].name}${slideInfo} · exports <b>${ew} × ${eh}</b>`;
+    `<b>${state.ratio}</b> ${R.name} · ${used === "swap" ? "Swap " + SWAP_STYLES[state.swap.style].name : used === "twist" ? "Plot twist · " + TWIST_BGS[state.twist.bg].name : LAYOUTS[used].name}${slideInfo} · exports <b>${ew} × ${eh}</b>`;
   document.documentElement.style.setProperty("--accent", state.accent || "#e9b65a");
   updateWordCount();
 }
@@ -1262,8 +1387,9 @@ function seg(containerId, entries, key, label) {
   }
 }
 function renderSegs() {
-  seg("kindSeg", [["film", "Film postcard"], ["swap", "Swap<small>if you liked X, watch Y</small>"]], "kind", (id, name) => name);
-  renderSwapPanel();
+  seg("kindSeg", [["film", "Film postcard"], ["swap", "Swap<small>if you liked X, watch Y</small>"],
+    ["twist", `Plot twist <span class="new-tag">New</span><small>poster + a rail of three beats</small>`]], "kind", (id, name) => name);
+  renderSwapPanel(); renderTwistPanel();
   seg("directorInSeg", [["billing", "Under the poster"], ["top", "Top line"]], "directorIn", (id, name) => name);
   seg("handlePosSeg", Object.entries(HANDLE_POS), "handlePos", (id, name) => name);
   seg("ratioSeg", Object.entries(RATIOS), "ratio", (id, m) => `${id}<small>${m.name}</small>`);
@@ -1425,6 +1551,49 @@ function renderSwapPanel() {
     box.append(sg2);
   }
 }
+function renderTwistPanel() {
+  const box = document.getElementById("twistCtl"); if (!box) return;
+  box.innerHTML = ""; if (!isTwist()) return;
+  const t = state.twist, redo = () => { renderTwistPanel(); schedule(); };
+
+  const bf = elt("div", "field"), head = elt("div", "lbl-row"), bs = elt("div", "seg");
+  const next = elt("button", "linkbtn", "Next background ›"); next.type = "button"; next.title = "Cycle through the three backgrounds";
+  next.addEventListener("click", () => { const ids = Object.keys(TWIST_BGS); state.twist.bg = ids[(ids.indexOf(state.twist.bg) + 1) % ids.length]; redo(); });
+  head.append(elt("span", "lbl", "Background"), next); bf.append(head);
+  for (const [id, m] of Object.entries(TWIST_BGS)) {
+    const b = elt("button"); b.type = "button"; b.setAttribute("aria-pressed", String(t.bg === id)); b.append(document.createTextNode(m.name));
+    if (m.note) b.append(elt("small", "", m.note));
+    b.addEventListener("click", () => { state.twist.bg = id; redo(); }); bs.append(b);
+  }
+  bf.append(bs); box.append(bf);
+
+  if (t.bg === "solid") {
+    const sf = elt("div", "field"); sf.append(elt("span", "lbl", "Colour"));
+    const sw = elt("div", "swatches"), cur = twistSolid();
+    for (const hex of (state.palette || []).filter(h => h !== "#f3ead8")) {
+      const b = elt("button"); b.type = "button"; b.style.background = hex; b.title = hex; b.setAttribute("aria-label", `Background ${hex}`);
+      b.setAttribute("aria-pressed", String(hex === cur)); b.addEventListener("click", () => { state.twist.solid = hex; redo(); }); sw.append(b);
+    }
+    const pk = elt("input"); pk.type = "color"; pk.value = cur; pk.title = "Custom colour"; pk.setAttribute("aria-label", "Custom background colour");
+    pk.addEventListener("input", () => { state.twist.solid = pk.value; schedule(); }); pk.addEventListener("change", redo); sw.append(pk);
+    sf.append(sw); box.append(sf);
+  }
+
+  const tg = elt("div", "toggles"), tl = elt("label"), cb = elt("input"); cb.type = "checkbox"; cb.checked = t.labels;
+  cb.addEventListener("change", () => { state.twist.labels = cb.checked; redo(); });
+  tl.append(cb, document.createTextNode(" Section headings")); tg.append(tl); box.append(tg);
+
+  t.sections.forEach((s, i) => {
+    const g = elt("div", "swap-group"); g.append(elt("span", "lbl", `Section ${i + 1} · ${["top", "middle", "bottom"][i]}`));
+    if (t.labels) g.append(swapInput("Heading", s.label, v => { state.twist.sections[i].label = v; }, { placeholder: "Leave empty for none" }));
+    g.append(swapInput(s.big ? "Text (big type)" : "Text", s.text, v => { state.twist.sections[i].text = v; }, { area: true, placeholder: s.big ? "WTF." : "" }));
+    const bt = elt("div", "toggles"), bl = elt("label"), bc = elt("input"); bc.type = "checkbox"; bc.checked = s.big;
+    bc.addEventListener("change", () => { state.twist.sections[i].big = bc.checked; redo(); });
+    bl.append(bc, document.createTextNode(" Big type, for the WTF moments")); bt.append(bl); g.append(bt);
+    box.append(g);
+  });
+  box.append(elt("p", "hint", "Put *stars* around a phrase to colour it. Long text shrinks to fit, and the marks move to give each section the room it needs."));
+}
 function syncStillSliders() {
   document.querySelectorAll("#swapCtl input[data-still]").forEach(i => {
     const k = i.dataset.still, v = state.swap.still[k]; i.value = v;
@@ -1567,6 +1736,14 @@ document.getElementById("copyCaption").addEventListener("click", () => {
     const liked = state.swap.liked.map(l => l.title.trim()).filter(Boolean), picks = pickList().map(k => (k.title || "").trim()).filter(Boolean);
     return `If you liked ${and(liked) || "…"}, watch ${and(state.swap.style === "pair" ? picks.slice(0, 1) : picks) || "…"}.`;
   };
+  if (isTwist()) {
+    const beats = state.twist.sections.map(s => (s.text || "").replace(/\*/g, "").trim()).filter(Boolean);
+    const txt = [`${title}${state.year ? ` (${state.year})` : ""}`, "", ...beats, "",
+      [state.director && `Dir. ${state.director}`, state.runtime, state.genre].filter(Boolean).join(" · "),
+      "", `#${tag || "film"} #plottwist #mindbending #filmrecommendations #cinephile`].join("\n").replace(/\n{3,}/g, "\n\n");
+    navigator.clipboard?.writeText(txt).then(() => toast("Caption copied."), () => toast("Couldn't reach the clipboard."));
+    return;
+  }
   const lines = [
     isSwap() ? swapLine() : `${title}${state.year ? ` (${state.year})` : ""}${+state.rating > 0 ? "  " + starText(+state.rating) : ""}`,
     "", plain, "",

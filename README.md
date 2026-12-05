@@ -32,6 +32,17 @@ Any slide can be a **Swap** instead of a film postcard ("if you liked X, watch Y
 
 Swaps never show stars. Their posters go into project files with everything else.
 
+## Plot twist template (new)
+
+A slide can also be a **Plot twist**: the poster on the left, and on the right a dimension rail (the |<->| marks from the "level of drunk" bottle meme) that splits the poster's height into three sections. Pick it under Template.
+
+- **Three sections, free text:** typically the setup, the plot, then the twist. Each has an optional heading ("The setup", "The plot", "The twist" by default, editable, or switch all headings off) and its own text. Put \*stars\* around a phrase to colour it.
+- **Big type anywhere:** any section can be set in big type (the type style's title face, in the accent colour) for the WTF moments, so a playful post can run WTF / WTF / I don't know what's real anymore.
+- **Fits itself:** long text shrinks to fit, big type scales down together if needed, and the marks move so each section gets the room its words need.
+- **Three backgrounds:** the blurred poster (as on film postcards), paper (clean off-white with dark ink), or a solid colour from the poster (its leading colour by default, or any swatch or a custom colour). "Next background" cycles through them. On light grounds the ink turns dark and the accent is darkened until it reads.
+
+The title block (eyebrow, title, credits, accent rule), the type styles, the poster upload, the handle and the carousel cover all work as they do for film postcards.
+
 ## Kit (experimental)
 
 In Carousel mode, the Kit panel turns the finished project into posts that point back to it:
