@@ -10,6 +10,7 @@ const DEFAULTS = {
   enabled: true, design: "essence",
   kicker: "PMR#1", title: "Dangers of the Night", line: "Films that only make sense after dark.", count: true,
   align: "left", vpos: "bottom", color: null, shade: 0.5, handlePos: "auto",
+  preset: "same", // the cover's own type style, so covers can stay consistent across a feed whatever the slides use
   focusX: 0.5, focusY: 0.5, zoom: 1,
   swirl: 0.55, flow: 0.6, glass: 0.55, glitter: 0.5, seed: 7, colourSeed: 0, // 0 = colours ranked by area
   source: "all", sourceId: null, // essence colours: every poster, or one film
@@ -259,8 +260,11 @@ function fitTitle(ctx, text, f, maxW, maxLines, maxSize, minSize) {
   }
   P.clearTracking(ctx); return r;
 }
+// The cover's type style: its own when one is picked, otherwise the slides'. Zine gets its chrome title either way.
+const coverPreset = () => P.presets()[hero.preset] || P.preset();
+const coverChrome = () => (P.presets()[hero.preset] ? hero.preset === "zine" : P.state.chrome);
 function drawWords(ctx, W, H, K) {
-  const p = P.preset(), st = P.state, pad = Math.round(Math.min(W, H) * 0.08);
+  const p = coverPreset(), st = P.state, pad = Math.round(Math.min(W, H) * 0.08);
   const align = hero.align, maxW = align === "center" ? W - 2 * pad : (W - 2 * pad) * 0.86;
   const x = align === "left" ? pad : align === "right" ? W - pad : W / 2;
   const { opts, vivid } = textOptions(), color = hero.color || opts[0];
@@ -298,7 +302,7 @@ function drawWords(ctx, W, H, K) {
       const ch = P.capHeight(ctx);
       it.lines.forEach((ln, i) => {
         const base = y + i * it.lh + it.lh / 2 + ch / 2;
-        if (st.chrome) P.drawChromeText(ctx, ln, x, base, it.size, ch, align, i === 0);
+        if (coverChrome()) P.drawChromeText(ctx, ln, x, base, it.size, ch, align, i === 0);
         else { ctx.fillStyle = color; ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 40 * K; ctx.shadowOffsetY = 4 * K; ctx.fillText(ln, x, base); }
       });
       ctx.restore(); P.clearTracking(ctx);
@@ -416,7 +420,7 @@ function sync() {
     if (el.type === "checkbox") el.checked = !!v; else if (document.activeElement !== el) el.value = v ?? "";
   });
   document.querySelectorAll("output[data-cvo]").forEach(o => (o.textContent = FMT[o.dataset.cvo](hero[o.dataset.cvo])));
-  seg("cvDesign", "design", () => { hero.color = null; }); seg("cvAlign", "align"); seg("cvPos", "vpos"); seg("cvHandlePos", "handlePos");
+  seg("cvDesign", "design", () => { hero.color = null; }); seg("cvAlign", "align"); seg("cvPos", "vpos"); seg("cvPreset", "preset"); seg("cvHandlePos", "handlePos");
   $("cvEssenceCtl").hidden = hero.design !== "essence"; $("cvStillCtl").hidden = hero.design !== "still";
   $("cvMotionCtl").hidden = !hero.motion; seg("cvLoop", "loop");
   $("cvRankColours").hidden = !hero.colourSeed;
