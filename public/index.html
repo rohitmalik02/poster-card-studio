@@ -128,12 +128,13 @@
       </details>
 
       <details class="cover-hide" open>
-        <summary>Template <span class="tag">New: plot twist</span></summary>
+        <summary>Template <span class="tag">New: song rec</span></summary>
         <div class="sec">
           <div class="field"><span class="lbl">This slide is a</span><div class="seg" id="kindSeg"></div></div>
           <div class="sec-inner swap-only" id="swapCtl"></div>
           <input type="file" id="swapFile" accept="image/*" hidden>
           <div class="sec-inner twist-only" id="twistCtl"></div>
+          <div class="sec-inner song-only" id="songCtl"></div>
         </div>
       </details>
 
@@ -157,9 +158,9 @@
       <details class="cover-hide" open>
         <summary>Words</summary>
         <div class="sec">
-          <div class="field"><label for="kicker">Eyebrow</label><input type="text" id="kicker" data-k="kicker"></div>
+          <div class="field"><label for="kicker">Eyebrow <span class="song-only">the album, copied to new slides</span></label><input type="text" id="kicker" data-k="kicker"></div>
           <div class="row">
-            <div class="field"><label for="title">Title</label><input type="text" id="title" data-k="title"></div>
+            <div class="field"><label for="title">Title <span class="song-only">the film</span></label><input type="text" id="title" data-k="title"></div>
             <div class="field"><label for="year">Year</label><input type="text" id="year" data-k="year" inputmode="numeric"></div>
           </div>
           <div class="row3">
@@ -209,7 +210,7 @@
             <label class="no-twist"><input type="checkbox" id="showBlurb" data-k="show.blurb"> Paragraph</label>
             <label><input type="checkbox" id="showHandle" data-k="show.handle"> Handle</label>
           </div>
-          <div class="field"><span class="lbl">Director credit</span><div class="seg" id="directorInSeg"></div></div>
+          <div class="field no-song"><span class="lbl">Director credit</span><div class="seg" id="directorInSeg"></div></div>
           <div class="field"><span class="lbl">Handle position</span><div class="seg grid3" id="handlePosSeg"></div></div>
         </div>
       </details>

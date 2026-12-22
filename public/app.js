@@ -81,7 +81,7 @@ let state = Object.assign(clone(LOOK_DEFAULTS), {
   ...SAMPLES["before-sunrise"],
   handle: "@yourhandle", handlePos: "with", directorIn: "billing",
   show: { kicker: true, meta: true, stars: true, blurb: true, handle: true, cast: true },
-  accent: "#e9b65a", palette: [], twist: newTwist(),
+  accent: "#e9b65a", palette: [], twist: newTwist(), song: newSong(),
 });
 let posterCanvas = null;   // 2:3 crop of the uploaded poster
 let bgImage = null;        // optional separate backdrop image
@@ -292,11 +292,149 @@ function drawTwist(ctx, W, H) {
   } finally { state.accent = keep; }
 }
 
+/* ---------------- song rec template ----------------
+   A song, and the film to watch with it: a music player where the album art would be, the film's poster.
+   Fields are reused where they fit: the eyebrow is the album (new slides copy it, so a carousel keeps one album and any
+   slide can change it); title, year, director and cast stay the film's (captions and the kit use them, and director and
+   cast make the credit line under the seeker); "Why watch it" is the optional paragraph, set as on the stacked postcard.
+   Only the song itself is new, in state.song: its title, artist (copied to new slides), length and seeker position. */
+const isSong = () => state.kind === "song";
+function newSong(artist = "") { return { title: "", artist, length: "", at: null }; } // no consts here: the initial state calls this
+function normSong(s) {
+  if (!s || typeof s !== "object" || Array.isArray(s)) return newSong();
+  const str = v => (typeof v === "string" ? v : "");
+  return { title: str(s.title), artist: str(s.artist), length: str(s.length), at: typeof s.at === "number" && s.at >= 0 && s.at <= 1 ? s.at : null };
+}
+const songSecs = t => { const m = String(t || "").trim().match(/^(\d{1,2}):([0-5]\d)$/); return m ? +m[1] * 60 + +m[2] : 0; };
+const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+// Where the seeker sits. Unless set by hand, a spot between 15% and 80% picked from the slide's id, so no two slides
+// of a carousel share a timestamp and a slide keeps its spot between renders.
+function songAt() {
+  if (state.song.at != null) return state.song.at;
+  let h = 2166136261; for (const c of String(deck[cur]?.id || state.title || "")) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return 0.15 + ((h >>> 0) % 1000) / 1000 * 0.65;
+}
+// Player icons, drawn from 24-unit paths.
+const SONG_ICONS = {
+  down: { d: "M5 9l7 7 7-7", line: 2.4 },
+  dots: { d: "M3 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0M10 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0M17 12a2 2 0 1 0 4 0a2 2 0 1 0-4 0" },
+  heart: { d: "M12 21s-8.5-5.3-8.5-11.4A4.6 4.6 0 0 1 12 6.4a4.6 4.6 0 0 1 8.5 3.2C20.5 15.7 12 21 12 21z" },
+  shuffle: { d: "M3 7h3.5c2 0 3.2 1 4.3 2.6l2.4 4.8C14.3 16 15.5 17 17.5 17H21M3 17h3.5c1.4 0 2.4-.5 3.2-1.4M14.3 8.4c.8-.9 1.8-1.4 3.2-1.4H21M18 4l3 3-3 3M18 14l3 3-3 3", line: 2 },
+  repeat: { d: "M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4", line: 2 },
+  prev: { d: "M11.5 12L21 5.5v13zM2.5 12L12 5.5v13z" },
+  next: { d: "M12.5 12L3 5.5v13zM21.5 12L12 5.5v13z" },
+  pause: { d: "M6.7 4h2.2a1.2 1.2 0 0 1 1.2 1.2v13.6a1.2 1.2 0 0 1-1.2 1.2H6.7a1.2 1.2 0 0 1-1.2-1.2V5.2A1.2 1.2 0 0 1 6.7 4zM15.1 4h2.2a1.2 1.2 0 0 1 1.2 1.2v13.6a1.2 1.2 0 0 1-1.2 1.2h-2.2a1.2 1.2 0 0 1-1.2-1.2V5.2a1.2 1.2 0 0 1 1.2-1.2z" },
+};
+function songIcon(ctx, name, x, y, size, color) {
+  const ic = SONG_ICONS[name], path = new Path2D(ic.d);
+  ctx.save(); ctx.translate(x, y); ctx.scale(size / 24, size / 24);
+  if (ic.line) { ctx.strokeStyle = color; ctx.lineWidth = ic.line; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.stroke(path); }
+  else { ctx.fillStyle = color; ctx.fill(path); }
+  ctx.restore();
+}
+// Text in the body face, shrunk (down to min) and then cut with an ellipsis to fit maxW.
+function fitLine(ctx, text, maxW, size, min) {
+  const p = P(); let s = size;
+  for (; s > min; s--) { ctx.font = fontStr(p.body, s); if (ctx.measureText(text).width <= maxW) return { text, size: s }; }
+  ctx.font = fontStr(p.body, min); let t = text;
+  while (t.length > 1 && ctx.measureText(t + "…").width > maxW) t = t.slice(0, -1);
+  return { text: t === text ? t : t.trimEnd() + "…", size: min };
+}
+// The grey line between the seeker's times: "dir. X · Cast A, Cast B", dropping names before it gets too small.
+function songCredit(ctx, room) {
+  const dir = state.show.meta && (state.director || "").trim() ? `dir. ${state.director.trim()}` : "";
+  const cast = state.show.cast ? (state.cast || "").split(/\s*(?:,|·|&|\band\b)\s*/i).map(s => s.trim()).filter(Boolean).slice(0, 2) : [];
+  const p = P();
+  for (let n = cast.length; n >= 0; n--) {
+    const text = [dir, cast.slice(0, n).join(", ")].filter(Boolean).join("  ·  "); if (!text) return null;
+    for (let s = 18; s >= 15; s--) { ctx.font = fontStr(p.body, s); if (ctx.measureText(text).width <= room) return { text, size: s }; }
+  }
+  return null;
+}
+
+function drawSong(ctx, W, H) {
+  const p = P(), sg = state.song, white = a => `rgba(255,255,255,${a})`;
+  const pad = Math.round(Math.min(W, H) * 0.065), wide = W > H * 1.15, gap = Math.round(H * 0.03);
+  const album = state.show.kicker ? (state.kicker || "").trim() : "";
+  const songT = (sg.title || "").trim() || "Song title", artist = (sg.artist || "").trim();
+  const len = songSecs(sg.length), at = songAt(), el = Math.round(at * len);
+
+  // the words under the art: title (and heart), artist, seeker with its times, controls
+  const words = col => {
+    const fit = fitTitle(ctx, upper(songT), col - 60, 2, 66, 40, p.title), th = fit.lines.length * fit.size * p.title.lh;
+    const AR = 24, h = th + (artist ? 12 + AR : 0) + 34 + 8 + 16 + 19 + 26 + 84;
+    return { fit, th, AR, h };
+  };
+  const drawWords = (wd, X, y, col) => {
+    titleLines(ctx, wd.fit, X, y, "left");
+    let yy = y + wd.th;
+    if (artist) { ctx.font = fontStr(p.body, wd.AR); ctx.fillStyle = white(0.7); ctx.textAlign = "left"; ctx.textBaseline = "alphabetic"; yy += 12; ctx.fillText(fitLine(ctx, artist, col - 60, wd.AR, 18).text, X, yy + wd.AR * 0.8); yy += wd.AR; }
+    songIcon(ctx, "heart", X + col - 38, yy - 38, 38, state.accent);
+    yy += 34;
+    // seeker: rounded track, the played part, a knob
+    const fx = X + col * at;
+    ctx.fillStyle = white(0.2); rrect(ctx, X, yy, col, 8, 4); ctx.fill();
+    ctx.fillStyle = white(0.92); rrect(ctx, X, yy, Math.max(8, col * at), 8, 4); ctx.fill();
+    ctx.save(); ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 10 * K; ctx.shadowOffsetY = 2 * K;
+    ctx.beginPath(); ctx.arc(fx, yy + 4, 10, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+    yy += 8 + 16;
+    ctx.textBaseline = "alphabetic"; const base = yy + 19 * 0.8;
+    if (len) {
+      ctx.font = fontStr(p.body, 19); ctx.fillStyle = white(0.6);
+      ctx.textAlign = "left"; ctx.fillText(mmss(el), X, base); ctx.textAlign = "right"; ctx.fillText("-" + mmss(len - el), X + col, base);
+    }
+    const cr = songCredit(ctx, col - 2 * (len ? 92 : 10));
+    if (cr) { ctx.font = fontStr(p.body, cr.size); ctx.fillStyle = white(0.5); ctx.textAlign = "center"; ctx.fillText(cr.text, X + col / 2, base); }
+    ctx.textAlign = "left";
+    yy += 19 + 26;
+    // controls, spread across the column
+    const row = [["shuffle", 34, white(0.55)], ["prev", 64, "#fff"], ["pause", 84, "#fff"], ["next", 64, "#fff"], ["repeat", 34, state.accent]];
+    const spare = (col - row.reduce((a, r) => a + r[1], 0)) / (row.length - 1); let x = X;
+    for (const [name, s, c] of row) { songIcon(ctx, name, x, yy + (84 - s) / 2, s, c); x += s + spare; }
+  };
+  // "Playing from album" and the album, between a close chevron and a menu
+  const BAR = album ? 46 : 14;
+  const drawBar = (X, y, col) => {
+    songIcon(ctx, "down", X, y + BAR / 2 - 17, 34, white(0.85)); songIcon(ctx, "dots", X + col - 34, y + BAR / 2 - 17, 34, white(0.85));
+    capsLabel(ctx, album ? "Playing from album" : "Now playing", X + col / 2, y, 14, white(0.6), "center");
+    if (album) {
+      const a = fitLine(ctx, album, col - 110, 20, 15); ctx.font = fontStr(p.body, a.size); ctx.fillStyle = white(0.92);
+      ctx.textAlign = "center"; ctx.textBaseline = "alphabetic"; ctx.fillText(a.text, X + col / 2, y + 14 + 8 + a.size * 0.8); ctx.textAlign = "left";
+    }
+  };
+  // the paragraph and the handle, exactly as the stacked postcard sets them (no stars on a song)
+  const bottomBlock = (width, maxH) => { const s = state.show.stars; state.show.stars = false; try { return buildBottom(ctx, width, maxH); } finally { state.show.stars = s; } };
+  const scale = +state.poster.scale || 1;
+
+  if (wide) { // landscape: the poster down the left, the player to its right
+    const ph0 = (H - 2 * pad) * scale, pw0 = ph0 * 2 / 3, X = pad + pw0 + 80, col = Math.min(620, W - pad - X);
+    const wd = words(col), bottom = bottomBlock(col, H - 2 * pad - BAR - 44 - wd.h - gap);
+    const total = BAR + 44 + wd.h + (bottom.h ? gap + bottom.h : 0), y0 = Math.max(pad, (H - total) / 2);
+    drawPoster(ctx, pad, (H - ph0) / 2, pw0, ph0);
+    drawBar(X, y0, col); drawWords(wd, X, y0 + BAR + 44, col);
+    if (bottom.h) drawBlock(ctx, bottom, X, y0 + BAR + 44 + wd.h + gap, "left");
+    return;
+  }
+  const col = Math.min(550, W - 2 * pad), X = (W - col) / 2, wd = words(col);
+  const artTop = BAR + 44, after = 38; // bar → art, art → words
+  // the paragraph gets the room that leaves the poster at least ~42% of the post tall (it steps down to 80% type first)
+  const minPH = Math.round(H * 0.42);
+  const bottom = bottomBlock(Math.min(W - 2 * pad, 860), H - 2 * pad - artTop - minPH - after - wd.h - gap);
+  const room = H - 2 * pad - artTop - after - wd.h - (bottom.h ? bottom.h + gap : 0);
+  const ph = Math.max(120, Math.min(col * 1.5, room) * scale), pw = ph * 2 / 3;
+  // tall posts (stories) have room to spare: the player sits in the middle of it
+  const y0 = pad + Math.max(0, (room - ph) / 2);
+  drawBar(X, y0, col);
+  drawPoster(ctx, (W - pw) / 2, y0 + artTop, pw, ph);
+  drawWords(wd, X, y0 + artTop + ph + after, col);
+  if (bottom.h) drawBlock(ctx, bottom, W / 2, H - pad - bottom.h, "center");
+}
+
 /* ---------------- carousel deck ----------------
    Each slide keeps its own words, poster, backdrop still and accent; the look is shared.
    The current slide's words live in `state` (so every control keeps working); the rest wait in `deck`. */
 const DECK_KEY = "poster-card-studio:deck:v1";
-const CONTENT_KEYS = ["sample", "kicker", "title", "year", "director", "cast", "runtime", "genre", "rating", "blurb", "accent", "palette", "reelLine", "reasons", "trivia", "kind", "swap", "twist"];
+const CONTENT_KEYS = ["sample", "kicker", "title", "year", "director", "cast", "runtime", "genre", "rating", "blurb", "accent", "palette", "reelLine", "reasons", "trivia", "kind", "swap", "twist", "song"];
 const TEXT_DEFAULTS = ["cast", "reelLine", "reasons", "trivia"]; // optional fields slides saved earlier may lack
 const uid = () => Math.random().toString(36).slice(2, 10);
 const pick = o => Object.fromEntries(CONTENT_KEYS.map(k => [k, clone(o[k] ?? null)]));
@@ -313,8 +451,8 @@ function loadSlide(i) {
   for (const k of CONTENT_KEYS) if (sl[k] !== undefined) state[k] = clone(sl[k]); else if (TEXT_DEFAULTS.includes(k)) state[k] = ""; // fields newer than the slide
   if (!state.accent) state.accent = "#e9b65a";
   if (!Array.isArray(state.palette)) state.palette = [];
-  state.kind = sl.kind === "swap" || sl.kind === "twist" ? sl.kind : "film"; state.swap = normSwap(sl.swap); // slides from before the templates are films
-  state.twist = normTwist(sl.twist);
+  state.kind = ["swap", "twist", "song"].includes(sl.kind) ? sl.kind : "film"; state.swap = normSwap(sl.swap); // slides from before the templates are films
+  state.twist = normTwist(sl.twist); state.song = normSong(sl.song);
   const im = imgs.get(sl.id) || {};
   posterCanvas = im.poster || null; bgImage = im.bg || null; baseColor = im.base || "#141216";
 }
@@ -345,7 +483,7 @@ function addSlide() {
   const sw = newSwap(state.swap?.style); sw.likedLabel = state.swap?.likedLabel ?? sw.likedLabel; sw.watchLabel = state.swap?.watchLabel ?? sw.watchLabel;
   deck.splice(cur + 1, 0, { id: uid(), sample: null, kicker: state.kicker, title: "New film", year: "", director: "", runtime: "", genre: "",
     rating: 0, blurb: "Why it's worth watching, in one or two lines.", cast: "", reelLine: "", reasons: "", trivia: "", accent: state.accent, palette: state.palette,
-    kind: state.kind, swap: sw, twist: newTwist(state.twist?.bg) });
+    kind: state.kind, swap: sw, twist: newTwist(state.twist?.bg), song: newSong(state.song?.artist) });
   selectSlide(cur + 1);
   toast("Slide added. Drop a poster on it.");
 }
@@ -982,6 +1120,7 @@ function render(canvas, outW) {
     return "twist";
   }
   if (isSwap()) { drawShades(ctx, W, H, "stacked"); drawSwap(ctx, W, H); drawCornerHandle(ctx, W, H); return "swap"; }
+  if (isSong()) { drawShades(ctx, W, H, "stacked"); drawSong(ctx, W, H); drawCornerHandle(ctx, W, H); return "song"; }
   const plan = planLayout(ctx, W, H);
   drawShades(ctx, W, H, plan.shade);
   plan.draw();
@@ -1308,7 +1447,7 @@ function renderPreview() {
   const used = render(preview, cw * dpr);
   const slideInfo = document.body.dataset.mode === "carousel" ? ` · slide <b>${cur + 1}/${deck.length}</b>` : "";
   document.getElementById("specs").innerHTML =
-    `<b>${state.ratio}</b> ${R.name} · ${used === "swap" ? "Swap " + SWAP_STYLES[state.swap.style].name : used === "twist" ? "Plot twist · " + TWIST_BGS[state.twist.bg].name : LAYOUTS[used].name}${slideInfo} · exports <b>${ew} × ${eh}</b>`;
+    `<b>${state.ratio}</b> ${R.name} · ${used === "swap" ? "Swap " + SWAP_STYLES[state.swap.style].name : used === "twist" ? "Plot twist · " + TWIST_BGS[state.twist.bg].name : used === "song" ? "Song rec" : LAYOUTS[used].name}${slideInfo} · exports <b>${ew} × ${eh}</b>`;
   document.documentElement.style.setProperty("--accent", state.accent || "#e9b65a");
   updateWordCount();
 }
@@ -1393,8 +1532,9 @@ function seg(containerId, entries, key, label) {
 }
 function renderSegs() {
   seg("kindSeg", [["film", "Film postcard"], ["swap", "Swap<small>if you liked X, watch Y</small>"],
-    ["twist", `Plot twist <span class="new-tag">New</span><small>poster + a rail of three beats</small>`]], "kind", (id, name) => name);
-  renderSwapPanel(); renderTwistPanel();
+    ["twist", "Plot twist<small>poster + a rail of three beats</small>"],
+    ["song", `Song rec <span class="new-tag">New</span><small>a player, the poster as its album art</small>`]], "kind", (id, name) => name);
+  renderSwapPanel(); renderTwistPanel(); renderSongPanel();
   seg("directorInSeg", [["billing", "Under the poster"], ["top", "Top line"]], "directorIn", (id, name) => name);
   seg("handlePosSeg", Object.entries(HANDLE_POS), "handlePos", (id, name) => name);
   seg("ratioSeg", Object.entries(RATIOS), "ratio", (id, m) => `${id}<small>${m.name}</small>`);
@@ -1607,6 +1747,30 @@ function renderTwistPanel() {
   });
   box.append(elt("p", "hint", "Put *stars* around a phrase to colour it. Long text shrinks to fit, and the marks move to give each section the room it needs."));
 }
+// Song rec panel: the song's own fields. The album is the eyebrow and the film is the poster and Words, as the hint says.
+function renderSongPanel() {
+  const box = document.getElementById("songCtl"); if (!box) return;
+  box.innerHTML = ""; if (!isSong()) return;
+  const sg = state.song;
+  box.append(swapInput("Song", sg.title, v => { state.song.title = v; }, { placeholder: "The Cure" }));
+  box.append(swapInput("Artist", sg.artist, v => { state.song.artist = v; }, { placeholder: "Olivia Rodrigo" }));
+  const lf = swapInput("Length", sg.length, v => { state.song.length = v; syncSongSeek(); }, { placeholder: "3:27" });
+  lf.querySelector("label").append(elt("span", "", "minutes:seconds, sets the seeker's times"));
+  box.append(lf);
+  const f = elt("div", "field"), head = elt("div", "lbl-row"), l = elt("label", "", "Seeker "), o = elt("output"), i = elt("input");
+  const shuffle = elt("button", "linkbtn", "Shuffle ›"); shuffle.type = "button"; shuffle.title = "Drop the seeker somewhere else on the song";
+  i.type = "range"; i.min = 0; i.max = 1; i.step = 0.005; i.id = "songAt"; l.htmlFor = "songAt"; l.append(o);
+  i.addEventListener("input", () => { state.song.at = +i.value; syncSongSeek(); schedule(); });
+  shuffle.addEventListener("click", () => { state.song.at = Math.round((0.1 + Math.random() * 0.75) * 200) / 200; syncSongSeek(); schedule(); });
+  head.append(l, shuffle); f.append(head, i); box.append(f);
+  syncSongSeek();
+  box.append(elt("p", "hint", "The eyebrow is the album: new slides copy it, and the artist, so a carousel keeps one album and any slide can change it. Title, year, director and cast are the film's: director and cast make the grey line under the seeker. The paragraph is optional; the poster makes room for it."));
+}
+function syncSongSeek() {
+  const i = document.getElementById("songAt"); if (!i || !isSong()) return;
+  const at = songAt(), len = songSecs(state.song.length); i.value = at;
+  i.previousElementSibling.querySelector("output").textContent = len ? `${mmss(at * len)} of ${mmss(len)}` : `${Math.round(at * 100)}%`;
+}
 function syncStillSliders() {
   document.querySelectorAll("#swapCtl input[data-still]").forEach(i => {
     const k = i.dataset.still, v = state.swap.still[k]; i.value = v;
@@ -1749,6 +1913,14 @@ document.getElementById("copyCaption").addEventListener("click", () => {
     const liked = state.swap.liked.map(l => l.title.trim()).filter(Boolean), picks = pickList().map(k => (k.title || "").trim()).filter(Boolean);
     return `If you liked ${and(liked) || "…"}, watch ${and(state.swap.style === "pair" ? picks.slice(0, 1) : picks) || "…"}.`;
   };
+  if (isSong()) {
+    const sg = state.song, song = (sg.title || "").trim(), artist = (sg.artist || "").trim(), cast = (state.cast || "").trim();
+    const txt = [`If you love ${song ? `“${song}”` : "this song"}${artist ? ` by ${artist}` : ""}, watch ${title || "…"}${state.year ? ` (${state.year})` : ""}.`,
+      "", plain, "", [state.director && `Dir. ${state.director}`, cast && `Cast: ${cast}`].filter(Boolean).join(" · "),
+      "", [artist && "#" + slug(artist).replace(/-/g, ""), `#${tag || "film"}`, "#songsasfilms #filmrecommendations #moviestowatch #cinephile"].filter(Boolean).join(" ")].join("\n").replace(/\n{3,}/g, "\n\n");
+    navigator.clipboard?.writeText(txt).then(() => toast("Caption copied."), () => toast("Couldn't reach the clipboard."));
+    return;
+  }
   if (isTwist()) {
     const beats = state.twist.sections.map(s => (s.text || "").replace(/\*/g, "").trim()).filter(Boolean);
     const txt = [`${title}${state.year ? ` (${state.year})` : ""}`, "", ...beats, "",

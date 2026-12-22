@@ -46,6 +46,16 @@ The title block (eyebrow, title, credits, accent rule), the type styles, the pos
 
 A first visit opens a plot twist carousel (`public/default-project.js`, the same format as a saved project file). A browser that still holds only the stock example slides gets it once too; anything a visitor has made is never replaced.
 
+## Song rec template (new)
+
+A slide can be a **Song rec**: a song and the film to watch with it, drawn as a music player whose album art is the film's poster. Pick it under Template.
+
+- **The player:** "Playing from album" and the album at the top, the poster, the song title with a heart, the artist, a seeker with elapsed and remaining time, and the controls.
+- **Reused fields:** the eyebrow is the album. New slides copy it, so a carousel keeps one album and any slide can change it. Title, year, director and cast stay the film's (captions and the Kit use them). Director and cast make the grey line between the seeker's times ("dir. Michel Gondry · Jim Carrey, Kate Winslet"), shrinking and then dropping names to fit.
+- **The song's own fields:** song, artist (also copied to new slides), length (m:ss) and the seeker. Each slide picks its own seeker spot so a carousel never repeats one timestamp. Set it with the slider or Shuffle, and the times follow the song's length.
+- **Optional paragraph:** "Why watch it", set as on the stacked postcard (centred, full width, above the handle). Leave it empty for the full-size player. With text, the poster shrinks so the player moves up to make room.
+- Works in every post shape. In landscape, the poster runs down the left and the player sits beside it.
+
 ## Kit (experimental)
 
 In Carousel mode, the Kit panel turns the finished project into posts that point back to it:
