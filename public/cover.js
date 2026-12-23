@@ -504,6 +504,27 @@ window.Cover = {
   enabled: () => !!hero.enabled,
   setEnabled: v => { hero.enabled = !!v; changed(); },
   title: () => hero.title || "cover",
+  // Framing the still from the preview: pan by a fraction of the frame, zoom by k at (u, v); zoomStill(0) resets.
+  stillFraming: () => !!hero.enabled && hero.design === "still" && !!still,
+  panStill: (dx, dy) => {
+    const r = P.RATIOS[P.state.ratio] || P.RATIOS["3:4"], s = Math.max(r.w / still.width, r.h / still.height) * hero.zoom;
+    const sx = still.width * s - r.w, sy = still.height * s - r.h, cl = v => Math.min(1, Math.max(0, v));
+    if (sx > 0.5) hero.focusX = cl(hero.focusX - dx * r.w / sx);
+    if (sy > 0.5) hero.focusY = cl(hero.focusY - dy * r.h / sy);
+    sync(); changed();
+  },
+  zoomStill: (k, u = 0.5, v = 0.5) => {
+    if (!k) { hero.focusX = 0.5; hero.focusY = 0.5; hero.zoom = 1; sync(); changed(); return; }
+    const r = P.RATIOS[P.state.ratio] || P.RATIOS["3:4"], iw = still.width, ih = still.height, cl = x => Math.min(1, Math.max(0, x));
+    const at = z => { const s = Math.max(r.w / iw, r.h / ih) * z; return { dw: iw * s, dh: ih * s }; };
+    const a = at(hero.zoom), ox = (r.w - a.dw) * hero.focusX, oy = (r.h - a.dh) * hero.focusY;
+    const ix = (u * r.w - ox) / a.dw, iy = (v * r.h - oy) / a.dh; // the image point under the cursor, 0..1
+    hero.zoom = Math.min(2.5, Math.max(1, hero.zoom * k));
+    const b = at(hero.zoom);
+    hero.focusX = b.dw - r.w > 0.5 ? cl((u * r.w - ix * b.dw) / (r.w - b.dw)) : 0.5;
+    hero.focusY = b.dh - r.h > 0.5 ? cl((v * r.h - iy * b.dh) / (r.h - b.dh)) : 0.5;
+    sync(); changed();
+  },
   designName: () => (hero.design === "still" ? "Film still" : "Colour essence"),
 };
 

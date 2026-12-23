@@ -32,7 +32,7 @@
       <div class="drop-veil" id="veil" hidden>Drop to use as poster</div>
     </div>
     <div class="deck deck-only" id="deck" aria-label="Carousel slides"></div>
-    <p class="hint postcard-only">Drop a poster anywhere, or paste one with <kbd>Ctrl</kbd>+<kbd>V</kbd>. Posters that aren't 2:3 get centre-cropped.</p>
+    <p class="hint postcard-only">Drop a poster anywhere, or paste one with <kbd>Ctrl</kbd>+<kbd>V</kbd>. Scenes work too: drag the poster to move it, scroll to zoom.</p>
   </main>
 
   <aside class="rail postcard-only">
@@ -246,6 +246,11 @@
       <details class="cover-hide">
         <summary>Poster frame</summary>
         <div class="sec">
+          <p class="hint">Drag the poster in the preview to move the picture, scroll or pinch to zoom, double-click to reset. Each slide keeps its own framing.</p>
+          <div class="field"><label for="frZoom">Picture zoom <output data-frameo="zoom"></output></label><input type="range" id="frZoom" data-frame="zoom" min="1" max="4" step="0.01"></div>
+          <div class="field"><label for="frX">Left to right <output data-frameo="x"></output></label><input type="range" id="frX" data-frame="x" min="0" max="1" step="0.01"></div>
+          <div class="field"><label for="frY">Top to bottom <output data-frameo="y"></output></label><input type="range" id="frY" data-frame="y" min="0" max="1" step="0.01"></div>
+          <button type="button" class="linkbtn" id="frameReset" hidden>Reset framing</button>
           <div class="field"><label for="pScale">Size <output data-for="poster.scale"></output></label><input type="range" id="pScale" data-k="poster.scale" min="0.6" max="1" step="0.01"></div>
           <div class="field"><label for="pRadius">Corner radius <output data-for="poster.radius"></output></label><input type="range" id="pRadius" data-k="poster.radius" min="0" max="40" step="1"></div>
           <div class="field"><label for="pShadow">Shadow <output data-for="poster.shadow"></output></label><input type="range" id="pShadow" data-k="poster.shadow" min="0" max="1" step="0.01"></div>

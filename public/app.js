@@ -81,9 +81,10 @@ let state = Object.assign(clone(LOOK_DEFAULTS), {
   ...SAMPLES["before-sunrise"],
   handle: "@yourhandle", handlePos: "with", directorIn: "billing",
   show: { kicker: true, meta: true, stars: true, blurb: true, handle: true, cast: true },
-  accent: "#e9b65a", palette: [], twist: newTwist(), song: newSong(),
+  accent: "#e9b65a", palette: [], twist: newTwist(), song: newSong(), frame: newFrame(),
 });
-let posterCanvas = null;   // 2:3 crop of the uploaded poster
+let posterCanvas = null;   // the slide's poster as framed: a 2:3 crop of posterOrig
+let posterOrig = null;     // the uploaded image whole, so the framing can reach past the default crop
 let bgImage = null;        // optional separate backdrop image
 let baseColor = "#141216";
 
@@ -147,20 +148,48 @@ function extractPalette(src) {
 /* ---------------- image loading ---------------- */
 const loadImage = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
 
-function cropTo23(img) {
+/* Poster framing, per slide: zoom 1 is the largest 2:3 crop of the image; x and y (0..1) slide that window across
+   whatever is left over, as the cover still's focus does. Every layout draws the framed crop, so it holds in all of them. */
+function newFrame() { return { x: 0.5, y: 0.5, zoom: 1 }; }
+function normFrame(f) {
+  const o = f && typeof f === "object" ? f : {};
+  const n = (v, lo, hi, d) => (Number.isFinite(+v) && v !== null && v !== "" ? Math.min(hi, Math.max(lo, +v)) : d);
+  return { x: n(o.x, 0, 1, 0.5), y: n(o.y, 0, 1, 0.5), zoom: n(o.zoom, 1, FRAME_MAX, 1) };
+}
+const FRAME_MAX = 4;
+const isDefaultFrame = f => !f || (f.x === 0.5 && f.y === 0.5 && f.zoom === 1);
+// The source rectangle a framing picks out of an iw x ih image.
+function frameRect(iw, ih, f) {
+  let bw = iw, bh = ih;
+  if (iw / ih > 2 / 3) bw = ih * 2 / 3; else bh = iw * 1.5;
+  const sw = bw / f.zoom, sh = bh / f.zoom;
+  return { sx: (iw - sw) * f.x, sy: (ih - sh) * f.y, sw, sh };
+}
+function framePoster(img, f = newFrame()) {
   const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-  let sx = 0, sy = 0, sw = iw, sh = ih; const r = iw / ih;
-  if (Math.abs(r - 2 / 3) > 0.01) {
-    if (r > 2 / 3) { sw = ih * 2 / 3; sx = (iw - sw) / 2; } else { sh = iw * 1.5; sy = (ih - sh) / 2; }
-  }
-  const c = document.createElement("canvas"); c.width = Math.round(sw); c.height = Math.round(sh);
-  const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const { sx, sy, sw, sh } = frameRect(iw, ih, normFrame(f));
+  // Keep at least the default crop's resolution when zoomed in, so the poster doesn't go soft on export.
+  const H = Math.round(Math.min(2100, Math.max(sh, Math.min(ih, iw * 1.5)))), Wd = Math.round(H * 2 / 3);
+  const c = document.createElement("canvas"); c.width = Wd; c.height = H;
+  const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, sx, sy, sw, sh, 0, 0, Wd, H);
   return c;
+}
+const cropTo23 = img => framePoster(img);
+// The upload, whole, at most 1800 px on its long side: what's stored, so framing can be changed later.
+function origOf(img) {
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height, k = Math.min(1, 1800 / Math.max(iw, ih));
+  const c = document.createElement("canvas"); c.width = Math.round(iw * k); c.height = Math.round(ih * k);
+  const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, c.width, c.height); return c;
+}
+function reframe() {
+  if (posterOrig) posterCanvas = framePoster(posterOrig, state.frame);
+  syncFrameSliders(); schedule();
 }
 
 async function setPoster(src, { persist = true, keepAccent = false } = {}) {
   const img = await loadImage(src);
-  posterCanvas = cropTo23(img);
+  posterOrig = origOf(img); state.frame = newFrame(); syncFrameSliders();
+  posterCanvas = framePoster(posterOrig, state.frame);
   const pal = extractPalette(posterCanvas);
   baseColor = pal.base; state.palette = pal.accents;
   if (!keepAccent || !state.accent) {
@@ -169,7 +198,7 @@ async function setPoster(src, { persist = true, keepAccent = false } = {}) {
     state.poster.glow = pal.lum < 0.25 ? 0.8 : pal.lum < 0.4 ? 0.55 : 0.3;
     syncInputs();
   }
-  if (persist) idbPut(`deck:${deck[cur].id}`, downsized(posterCanvas, 1400).toDataURL("image/jpeg", 0.92));
+  if (persist) idbPut(`deck:${deck[cur].id}`, posterOrig.toDataURL("image/jpeg", 0.92));
   renderSwatches(); schedule();
 }
 
@@ -434,7 +463,7 @@ function drawSong(ctx, W, H) {
    Each slide keeps its own words, poster, backdrop still and accent; the look is shared.
    The current slide's words live in `state` (so every control keeps working); the rest wait in `deck`. */
 const DECK_KEY = "poster-card-studio:deck:v1";
-const CONTENT_KEYS = ["sample", "kicker", "title", "year", "director", "cast", "runtime", "genre", "rating", "blurb", "accent", "palette", "reelLine", "reasons", "trivia", "kind", "swap", "twist", "song"];
+const CONTENT_KEYS = ["sample", "kicker", "title", "year", "director", "cast", "runtime", "genre", "rating", "blurb", "accent", "palette", "reelLine", "reasons", "trivia", "kind", "swap", "twist", "song", "frame"];
 const TEXT_DEFAULTS = ["cast", "reelLine", "reasons", "trivia"]; // optional fields slides saved earlier may lack
 const uid = () => Math.random().toString(36).slice(2, 10);
 const pick = o => Object.fromEntries(CONTENT_KEYS.map(k => [k, clone(o[k] ?? null)]));
@@ -444,7 +473,7 @@ const imgs = new Map(); // slide id -> { poster, bg, base }
 function stash() {
   if (!deck[cur]) return;
   deck[cur] = { id: deck[cur].id, ...pick(state) };
-  imgs.set(deck[cur].id, { poster: posterCanvas, bg: bgImage, base: baseColor });
+  imgs.set(deck[cur].id, { poster: posterCanvas, orig: posterOrig, bg: bgImage, base: baseColor });
 }
 function loadSlide(i) {
   cur = i; const sl = deck[i];
@@ -452,9 +481,9 @@ function loadSlide(i) {
   if (!state.accent) state.accent = "#e9b65a";
   if (!Array.isArray(state.palette)) state.palette = [];
   state.kind = ["swap", "twist", "song"].includes(sl.kind) ? sl.kind : "film"; state.swap = normSwap(sl.swap); // slides from before the templates are films
-  state.twist = normTwist(sl.twist); state.song = normSong(sl.song);
+  state.twist = normTwist(sl.twist); state.song = normSong(sl.song); state.frame = normFrame(sl.frame);
   const im = imgs.get(sl.id) || {};
-  posterCanvas = im.poster || null; bgImage = im.bg || null; baseColor = im.base || "#141216";
+  posterCanvas = im.poster || null; posterOrig = im.orig || null; bgImage = im.bg || null; baseColor = im.base || "#141216";
 }
 // Temporarily make slide i current (for thumbnails and export), then put everything back.
 function withSlide(i, fn) {
@@ -483,7 +512,7 @@ function addSlide() {
   const sw = newSwap(state.swap?.style); sw.likedLabel = state.swap?.likedLabel ?? sw.likedLabel; sw.watchLabel = state.swap?.watchLabel ?? sw.watchLabel;
   deck.splice(cur + 1, 0, { id: uid(), sample: null, kicker: state.kicker, title: "New film", year: "", director: "", runtime: "", genre: "",
     rating: 0, blurb: "Why it's worth watching, in one or two lines.", cast: "", reelLine: "", reasons: "", trivia: "", accent: state.accent, palette: state.palette,
-    kind: state.kind, swap: sw, twist: newTwist(state.twist?.bg), song: newSong(state.song?.artist) });
+    kind: state.kind, swap: sw, twist: newTwist(state.twist?.bg), song: newSong(state.song?.artist), frame: newFrame() });
   selectSlide(cur + 1);
   toast("Slide added. Drop a poster on it.");
 }
@@ -550,10 +579,10 @@ function saveDeck() {
   try { localStorage.setItem(DECK_KEY, JSON.stringify({ cur, slides: deck })); } catch (e) { /* ignore */ }
 }
 async function imagesFor(sl) {
-  const out = { poster: null, bg: null, base: "#141216" };
+  const out = { poster: null, orig: null, bg: null, base: "#141216" };
   const samples = window.SAMPLE_POSTERS || {};
   const src = sl.sample && samples[sl.sample] ? samples[sl.sample] : await idbGet(`deck:${sl.id}`);
-  if (src) { try { out.poster = cropTo23(await loadImage(src)); out.base = extractPalette(out.poster).base; } catch (e) { /* ignore */ } }
+  if (src) { try { out.orig = origOf(await loadImage(src)); out.poster = framePoster(out.orig, sl.frame); out.base = extractPalette(out.poster).base; } catch (e) { /* ignore */ } }
   const bg = await idbGet(`deck:${sl.id}:bg`);
   if (bg) { try { out.bg = await loadImage(bg); } catch (e) { /* ignore */ } }
   return out;
@@ -939,6 +968,7 @@ function drawPoster(ctx, x, y, w, h, src = posterCanvas, opt = {}) {
     rrect(ctx, x, y, w, h, r); ctx.fill();
   }
   ctx.restore();
+  if (src && src === posterCanvas && ctx.canvas === preview) { const m = ctx.getTransform(); posterHits.push({ x: m.a * x + m.e, y: m.d * y + m.f, w: m.a * w, h: m.d * h }); }
   ctx.save(); rrect(ctx, x, y, w, h, r); ctx.clip();
   if (src) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high"; ctx.drawImage(src, x, y, w, h); }
   else { ctx.fillStyle = "#26232a"; ctx.fillRect(x, y, w, h); }
@@ -1444,7 +1474,7 @@ function renderPreview() {
     document.getElementById("specs").innerHTML = `<b>${state.ratio}</b> ${R.name} · Cover · ${window.Cover.designName()} · exports ${out}`;
     return;
   }
-  const used = render(preview, cw * dpr);
+  posterHits = []; const used = render(preview, cw * dpr);
   const slideInfo = document.body.dataset.mode === "carousel" ? ` · slide <b>${cur + 1}/${deck.length}</b>` : "";
   document.getElementById("specs").innerHTML =
     `<b>${state.ratio}</b> ${R.name} · ${used === "swap" ? "Swap " + SWAP_STYLES[state.swap.style].name : used === "twist" ? "Plot twist · " + TWIST_BGS[state.twist.bg].name : used === "song" ? "Song rec" : LAYOUTS[used].name}${slideInfo} · exports <b>${ew} × ${eh}</b>`;
@@ -1473,6 +1503,7 @@ const FMT = {
 const starText = r => r <= 0 ? "none" : "★".repeat(Math.floor(r)) + (r % 1 ? "½" : "");
 
 function syncInputs() {
+  syncFrameSliders();
   document.querySelectorAll("[data-k]").forEach(el => {
     const v = getPath(state, el.dataset.k);
     if (el.type === "checkbox") el.checked = !!v; else if (document.activeElement !== el) el.value = v ?? "";
@@ -1788,19 +1819,75 @@ document.getElementById("swapFile").addEventListener("change", async e => {
     renderSwapPanel(); schedule();
   } catch (err) { toast("Couldn't read that image."); }
 });
-// List layout: drag the preview to frame the still.
+/* Preview gestures. Over the slide's poster (any layout): drag to move the picture inside its frame, scroll or pinch
+   to zoom at the cursor, double-click to reset. On the cover's film still the same, for the still. Elsewhere in the
+   swap list layout, drag frames the backdrop still. */
+let posterHits = [];      // where the slide's poster was drawn in the preview, in canvas px
 let frameDrag = null;
+const canvasPt = e => { const r = preview.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * preview.width, y: (e.clientY - r.top) / r.height * preview.height }; };
+const posterAt = e => { if (coverOn() || !posterOrig) return null; const p = canvasPt(e); return posterHits.find(h => p.x >= h.x && p.x <= h.x + h.w && p.y >= h.y && p.y <= h.y + h.h) || null; };
+const coverStillOn = () => coverOn() && window.Cover?.stillFraming?.();
+// Move the poster's crop so the picture follows the cursor by (dx, dy) canvas px, in a frame drawn hit.w wide.
+function panPoster(dx, dy, hit) {
+  const f = state.frame, iw = posterOrig.width, ih = posterOrig.height, { sw, sh } = frameRect(iw, ih, f), cl = v => Math.min(1, Math.max(0, v));
+  if (iw - sw > 0.5) f.x = cl(f.x - dx * sw / hit.w / (iw - sw));
+  if (ih - sh > 0.5) f.y = cl(f.y - dy * sh / hit.h / (ih - sh));
+}
+// Zoom by k, keeping the point under the cursor (u, v: 0..1 across the frame) where it is.
+function zoomPoster(k, u = 0.5, v = 0.5) {
+  const f = state.frame, iw = posterOrig.width, ih = posterOrig.height, a = frameRect(iw, ih, f);
+  const px = a.sx + u * a.sw, py = a.sy + v * a.sh;
+  f.zoom = Math.min(FRAME_MAX, Math.max(1, f.zoom * k));
+  const b = frameRect(iw, ih, f), cl = x => Math.min(1, Math.max(0, x));
+  f.x = iw - b.sw > 0.5 ? cl((px - u * b.sw) / (iw - b.sw)) : 0.5;
+  f.y = ih - b.sh > 0.5 ? cl((py - v * b.sh) / (ih - b.sh)) : 0.5;
+}
 preview.addEventListener("pointerdown", e => {
-  if (coverOn() || !isSwap() || state.swap.style !== "list") return;
-  frameDrag = { x: e.clientX, y: e.clientY }; preview.setPointerCapture(e.pointerId);
+  const hit = posterAt(e), p = canvasPt(e);
+  if (hit) frameDrag = { what: "poster", hit, ...p };
+  else if (coverStillOn()) frameDrag = { what: "cover", ...p };
+  else if (!coverOn() && isSwap() && state.swap.style === "list") frameDrag = { what: "still", ...p };
+  else return;
+  preview.setPointerCapture(e.pointerId); preview.style.cursor = "grabbing"; e.preventDefault();
 });
 preview.addEventListener("pointermove", e => {
-  if (!frameDrag) return;
-  const r = preview.getBoundingClientRect(), st = state.swap.still, cl = v => Math.min(1, Math.max(0, v));
-  st.x = cl(st.x - (e.clientX - frameDrag.x) / r.width * 1.6); st.y = cl(st.y - (e.clientY - frameDrag.y) / (r.height * st.size) * 1.6);
-  frameDrag = { x: e.clientX, y: e.clientY }; syncStillSliders(); schedule();
+  if (!frameDrag) { preview.style.cursor = posterAt(e) || coverStillOn() ? "grab" : ""; return; }
+  const p = canvasPt(e), dx = p.x - frameDrag.x, dy = p.y - frameDrag.y; frameDrag.x = p.x; frameDrag.y = p.y;
+  if (frameDrag.what === "poster") { panPoster(dx, dy, frameDrag.hit); reframe(); }
+  else if (frameDrag.what === "cover") window.Cover.panStill(dx / preview.width, dy / preview.height);
+  else {
+    const st = state.swap.still, cl = v => Math.min(1, Math.max(0, v));
+    st.x = cl(st.x - dx / preview.width * 1.6); st.y = cl(st.y - dy / (preview.height * st.size) * 1.6);
+    syncStillSliders(); schedule();
+  }
 });
-for (const ev of ["pointerup", "pointercancel"]) preview.addEventListener(ev, () => { frameDrag = null; });
+for (const ev of ["pointerup", "pointercancel"]) preview.addEventListener(ev, () => { if (frameDrag) preview.style.cursor = ""; frameDrag = null; });
+preview.addEventListener("wheel", e => {
+  const hit = posterAt(e), k = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)); // ctrlKey: a trackpad pinch
+  if (hit) { const p = canvasPt(e); zoomPoster(k, (p.x - hit.x) / hit.w, (p.y - hit.y) / hit.h); reframe(); }
+  else if (coverStillOn()) { const p = canvasPt(e); window.Cover.zoomStill(k, p.x / preview.width, p.y / preview.height); }
+  else return;
+  e.preventDefault();
+}, { passive: false });
+preview.addEventListener("dblclick", e => {
+  if (posterAt(e)) { state.frame = newFrame(); reframe(); }
+  else if (coverStillOn()) window.Cover.zoomStill(0);
+});
+
+/* Framing sliders in the Poster frame panel: the same three numbers the gestures change. */
+const FRAME_FMT = { zoom: v => (+v).toFixed(2) + "×", x: v => Math.round(v * 100), y: v => Math.round(v * 100) };
+function syncFrameSliders() {
+  document.querySelectorAll("input[data-frame]").forEach(i => {
+    const k = i.dataset.frame, v = state.frame[k]; if (document.activeElement !== i) i.value = v;
+    const o = document.querySelector(`output[data-frameo="${k}"]`); if (o) o.textContent = FRAME_FMT[k](v);
+  });
+  const r = document.getElementById("frameReset"); if (r) r.hidden = isDefaultFrame(state.frame);
+}
+document.querySelectorAll("input[data-frame]").forEach(i => i.addEventListener("input", () => {
+  if (!posterOrig) { toast("Add a poster to this slide first."); i.value = state.frame[i.dataset.frame]; return; }
+  state.frame[i.dataset.frame] = +i.value; reframe();
+}));
+document.getElementById("frameReset").addEventListener("click", () => { state.frame = newFrame(); reframe(); });
 
 /* ---------------- files, drop, paste ---------------- */
 document.getElementById("posterFile").addEventListener("change", e => { usePosterFile(e.target.files[0]); e.target.value = ""; });
@@ -1962,8 +2049,8 @@ async function saveProject() {
   for (const k of keys) { const v = await idbGet(k); if (v) images[k] = v; }
   // Images that never reached storage (storage blocked) still go in, straight from memory.
   deck.forEach((sl, i) => {
-    const p = i === cur ? posterCanvas : imgs.get(sl.id)?.poster;
-    if (!sl.sample && p && !images[`deck:${sl.id}`]) images[`deck:${sl.id}`] = downsized(p, 1400).toDataURL("image/jpeg", 0.92);
+    const im = imgs.get(sl.id), p = i === cur ? posterOrig || posterCanvas : im?.orig || im?.poster;
+    if (!sl.sample && p && !images[`deck:${sl.id}`]) images[`deck:${sl.id}`] = downsized(p, 1800).toDataURL("image/jpeg", 0.92);
   });
   for (const id of itemIds) { const p = itemPosters.get(id); if (p && !images[`swap:${id}`]) images[`swap:${id}`] = downsized(p, 1000).toDataURL("image/jpeg", 0.92); }
   const file = { app: PROJECT_APP, version: 1, savedAt: new Date().toISOString(), look, deck: deckData, cover, images };

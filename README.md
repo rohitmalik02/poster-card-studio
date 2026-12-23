@@ -18,6 +18,7 @@ A browser tool for making Instagram film-recommendation posts. Load a 2:3 poster
 - Type styles: Criterion, Marquee, Arthouse and Zine (chrome lettering)
 - Export as PNG or JPG at 1080, 1440 or 2160 px wide
 - Cover type style: the carousel cover can keep its own type style (say Criterion, to match the rest of your feed) while the slides use another.
+- Poster framing, per slide and in every template: drag the poster in the preview to move the picture inside its frame, scroll or pinch to zoom at the cursor, double-click to reset (also as sliders under Poster frame). The whole upload is kept, so a wide film scene can stand in for a poster. Posters saved before this keep their old 2:3 crop, so they can zoom but not reach past it. The cover's film still takes the same drag, scroll and double-click.
 - Everything runs in the browser. Images are never uploaded anywhere.
 - Motion (colour essence cover): the colours drift, swirl and breathe while the grain and glitter stay put. "Shuffle colours" re-deals which poster colours lead the swirl. It exports a seamless 1080 px H.264 MP4 loop (5, 8 or 12 s) using a vendored WebAssembly encoder, [mp4-h264](https://github.com/mattdesl/mp4-h264) (MIT; minih264 and minimp4, CC0), at a constant quality, so every browser makes the same file. The vendored glue is patched to avoid `new Function`, so the CSP only adds `'wasm-unsafe-eval'`.
 - Work autosaves in the browser (localStorage for words and settings, IndexedDB for images).
