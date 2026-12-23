@@ -65,8 +65,16 @@ const SAMPLES = {
     blurb: "A shy musician waits in a Breton beach town for a girlfriend who may never show, and ends up juggling three women and his own indecision. Rohmer's summer is *all talk, sea air and gorgeous hesitation.* Pure holiday.",
   },
 };
+// The film postcard's picture: the poster (2:3), or a scene from the film in one of cinema's frame shapes.
+const SCENES = {
+  scope:   { name: "Scope", sub: "2.39:1", ar: 2.39 },
+  imax:    { name: "IMAX digital", sub: "1.90:1", ar: 1.9 },
+  flat:    { name: "Flat", sub: "1.85:1", ar: 1.85 },
+  imaxgt:  { name: "IMAX GT", sub: "1.43:1", ar: 1.43 },
+  academy: { name: "Academy", sub: "1.33:1", ar: 4 / 3 },
+};
 const LOOK_DEFAULTS = {
-  ratio: "3:4", layout: "auto", preset: "criterion", chrome: false,
+  ratio: "3:4", layout: "auto", shape: "poster", scene: "imax", preset: "criterion", chrome: false,
   bg: { zoom: 1.4, shift: 0, blur: 64, dark: 0.42, sat: 1.35, tint: 0.1, vignette: 0.6, grain: 0.07 },
   poster: { scale: 0.95, radius: 8, shadow: 0.85, glow: 0.35, border: true },
   export: { width: "1440", format: "png" },
@@ -159,17 +167,18 @@ function normFrame(f) {
 const FRAME_MAX = 4;
 const isDefaultFrame = f => !f || (f.x === 0.5 && f.y === 0.5 && f.zoom === 1);
 // The source rectangle a framing picks out of an iw x ih image.
-function frameRect(iw, ih, f) {
+function frameRect(iw, ih, f, ar = 2 / 3) {
   let bw = iw, bh = ih;
-  if (iw / ih > 2 / 3) bw = ih * 2 / 3; else bh = iw * 1.5;
+  if (iw / ih > ar) bw = ih * ar; else bh = iw / ar;
   const sw = bw / f.zoom, sh = bh / f.zoom;
   return { sx: (iw - sw) * f.x, sy: (ih - sh) * f.y, sw, sh };
 }
-function framePoster(img, f = newFrame()) {
+function framePoster(img, f = newFrame(), ar = 2 / 3) {
   const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-  const { sx, sy, sw, sh } = frameRect(iw, ih, normFrame(f));
-  // Keep at least the default crop's resolution when zoomed in, so the poster doesn't go soft on export.
-  const H = Math.round(Math.min(2100, Math.max(sh, Math.min(ih, iw * 1.5)))), Wd = Math.round(H * 2 / 3);
+  const { sx, sy, sw, sh } = frameRect(iw, ih, normFrame(f), ar);
+  // Keep at least the default crop's resolution when zoomed in, so the picture doesn't go soft on export.
+  // Capped at 2100 px tall for a poster, 2400 px wide for a frame.
+  const H = Math.round(Math.min(ar < 1 ? 2100 : 2400 / ar, Math.max(sh, Math.min(ih, iw / ar)))), Wd = Math.round(H * ar);
   const c = document.createElement("canvas"); c.width = Wd; c.height = H;
   const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, sx, sy, sw, sh, 0, 0, Wd, H);
   return c;
@@ -181,6 +190,14 @@ function origOf(img) {
   const c = document.createElement("canvas"); c.width = Math.round(iw * k); c.height = Math.round(ih * k);
   const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, c.width, c.height); return c;
 }
+// The film postcard in an IMAX shape draws a wider crop of the same upload, with the same framing. Cached per image.
+const wideCache = new WeakMap();
+function wideCrop(orig, f, ar) {
+  const key = `${ar.toFixed(3)}|${f.x}|${f.y}|${f.zoom}`, hit = wideCache.get(orig);
+  if (hit && hit.key === key) return hit.c;
+  const c = framePoster(orig, f, ar); wideCache.set(orig, { key, c }); return c;
+}
+const shapeAR = () => (state.kind === "film" && state.shape === "scene" ? (SCENES[state.scene] || SCENES.imax).ar : 2 / 3);
 function reframe() {
   if (posterOrig) posterCanvas = framePoster(posterOrig, state.frame);
   syncFrameSliders(); schedule();
@@ -968,7 +985,11 @@ function drawPoster(ctx, x, y, w, h, src = posterCanvas, opt = {}) {
     rrect(ctx, x, y, w, h, r); ctx.fill();
   }
   ctx.restore();
-  if (src && src === posterCanvas && ctx.canvas === preview) { const m = ctx.getTransform(); posterHits.push({ x: m.a * x + m.e, y: m.d * y + m.f, w: m.a * w, h: m.d * h }); }
+  if (src && src === posterCanvas) {
+    const ar = Math.abs(w / h - 2 / 3) > 0.05 ? w / h : 2 / 3;
+    if (ar !== 2 / 3 && posterOrig) src = wideCrop(posterOrig, state.frame, ar);
+    if (ctx.canvas === preview) { const m = ctx.getTransform(); posterHits.push({ x: m.a * x + m.e, y: m.d * y + m.f, w: m.a * w, h: m.d * h, ar }); }
+  }
   ctx.save(); rrect(ctx, x, y, w, h, r); ctx.clip();
   if (src) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high"; ctx.drawImage(src, x, y, w, h); }
   else { ctx.fillStyle = "#26232a"; ctx.fillRect(x, y, w, h); }
@@ -1041,7 +1062,9 @@ function planLayout(ctx, W, H) {
   const pad = Math.round(Math.min(W, H) * 0.075);
   const scale = +state.poster.scale;
 
-  const wide = W > H * 1.15;
+  const wide = W > H * 1.15, A = shapeAR();
+  // A wide frame can't sit beside a column in a portrait post: it goes on top instead.
+  if (A > 1 && !wide && layout === "split") layout = "stacked";
 
   if (layout === "split" && !wide) {
     // title across the top (left-aligned), then poster left with the paragraph beside it
@@ -1049,9 +1072,9 @@ function planLayout(ctx, W, H) {
       const gap = Math.round(H * 0.035), gut = 52;
       const top = buildTop(ctx, W - 2 * pad, { maxLines: 2, cap: 112, rule: true });
       const rowH = H - 2 * pad - top.h - gap;
-      let ph = rowH * scale, pw = ph * 2 / 3;
+      let ph = rowH * scale, pw = ph * A;
       const maxPw = (W - 2 * pad - gut) * 0.56;
-      if (pw > maxPw) { pw = maxPw; ph = pw * 1.5; }
+      if (pw > maxPw) { pw = maxPw; ph = pw / A; }
       const y0 = Math.max(pad, (H - (top.h + gap + ph)) / 2);
       const py = y0 + top.h + gap, cx = pad + pw + gut, colW = W - pad - cx;
       drawPoster(ctx, pad, py, pw, ph);
@@ -1069,7 +1092,7 @@ function planLayout(ctx, W, H) {
       const bottom = buildBottom(ctx, Math.min(colW, 860), H * 0.24);
       const bill = buildBilling(ctx, colW), billH = bill.h ? bill.h + BILL_GAP * 2 : 0;
       const avail = H - 2 * pad2 - top.h - bottom.h - 2 * gap - billH;
-      const ph = Math.min(avail, (W - 2 * pad2) * 1.5) * scale, pw = ph * 2 / 3;
+      const ph = Math.min(avail, (W - 2 * pad2) / A) * scale, pw = ph * A;
       const py = pad2 + (avail - ph) / 2;
       drawPoster(ctx, W / 2 - pw / 2, py, pw, ph);
       if (bill.h) { drawBlock(ctx, bill, W / 2, py + ph + BILL_GAP * 2, "center"); }
@@ -1079,7 +1102,7 @@ function planLayout(ctx, W, H) {
   }
 
   if (layout === "triptych") {
-    const ph = (H - 2 * pad) * scale, pw = ph * 2 / 3, gut = 60;
+    const ph = Math.min(H - 2 * pad, (W - 2 * pad) / A) * scale, pw = ph * A, gut = 60;
     const px = (W - pw) / 2, py = (H - ph) / 2;
     const leftW = px - gut - pad, rightW = W - (px + pw + gut) - pad;
     if (leftW >= 240) {
@@ -1095,7 +1118,7 @@ function planLayout(ctx, W, H) {
   }
 
   if (layout === "split") {
-    const ph = (H - 2 * pad) * scale, pw = ph * 2 / 3, gut = Math.round(Math.min(W, H) * 0.075);
+    const ph = Math.min(H - 2 * pad, (W - 2 * pad) / A) * scale, pw = ph * A, gut = Math.round(Math.min(W, H) * 0.075);
     const colW = Math.min(W - 2 * pad - pw - gut, 780);
     if (colW >= 300) {
       const x0 = (W - (pw + gut + colW)) / 2, py = (H - ph) / 2, cx = x0 + pw + gut;
@@ -1120,16 +1143,19 @@ function planLayout(ctx, W, H) {
     const bill = buildBilling(ctx, colW), billH = bill.h ? bill.h + BILL_GAP * 2 + Math.round(H * 0.025) : 0;
     const bottom = buildBottom(ctx, Math.min(colW, 860), H - 2 * pad - top.h - 2 * gap - posterMin - billH);
     const avail = H - 2 * pad - top.h - bottom.h - 2 * gap - billH;
-    const ph = Math.min(avail, (W - 2 * pad) * 1.5) * scale, pw = ph * 2 / 3;
+    const ph = Math.min(avail, (W - 2 * pad) / A) * scale, pw = ph * A;
     // Even rhythm: the same gap above the poster, between poster and credits, and below the credits.
-    const free = H - 2 * pad - top.h - bottom.h - ph - bill.h;
+    // A scene is short, so with little text the gaps would yawn: cap them and centre the whole group instead.
+    let free = H - 2 * pad - top.h - bottom.h - ph - bill.h, y0 = pad;
+    const n = bill.h ? 3 : 2, cap = A > 1 ? H * 0.05 : Infinity;
+    if (free / n > cap) { y0 += (free - cap * n) / 2; free = cap * n; }
     const b = bill.h ? free / 3 : 0;
-    const above = bill.h ? free / 3 : free / 2;
-    const py = pad + top.h + above;
+    const above = free / n;
+    const py = y0 + top.h + above;
     drawPoster(ctx, W / 2 - pw / 2, py, pw, ph);
     if (bill.h) drawBlock(ctx, bill, W / 2, py + ph + b, "center");
-    drawBlock(ctx, top, W / 2, pad, "center");
-    drawBlock(ctx, bottom, W / 2, H - pad - bottom.h, "center");
+    drawBlock(ctx, top, W / 2, y0, "center");
+    drawBlock(ctx, bottom, W / 2, (bill.h ? py + ph + b + bill.h : py + ph) + above, "center");
   } };
 }
 
@@ -1477,7 +1503,7 @@ function renderPreview() {
   posterHits = []; const used = render(preview, cw * dpr);
   const slideInfo = document.body.dataset.mode === "carousel" ? ` · slide <b>${cur + 1}/${deck.length}</b>` : "";
   document.getElementById("specs").innerHTML =
-    `<b>${state.ratio}</b> ${R.name} · ${used === "swap" ? "Swap " + SWAP_STYLES[state.swap.style].name : used === "twist" ? "Plot twist · " + TWIST_BGS[state.twist.bg].name : used === "song" ? "Song rec" : LAYOUTS[used].name}${slideInfo} · exports <b>${ew} × ${eh}</b>`;
+    `<b>${state.ratio}</b> ${R.name} · ${used === "swap" ? "Swap " + SWAP_STYLES[state.swap.style].name : used === "twist" ? "Plot twist · " + TWIST_BGS[state.twist.bg].name : used === "song" ? "Song rec" : LAYOUTS[used].name + (state.shape === "scene" ? ` · ${(SCENES[state.scene] || SCENES.imax).name} ${(SCENES[state.scene] || SCENES.imax).sub}` : "")}${slideInfo} · exports <b>${ew} × ${eh}</b>`;
   document.documentElement.style.setProperty("--accent", state.accent || "#e9b65a");
   updateWordCount();
 }
@@ -1569,6 +1595,9 @@ function renderSegs() {
   seg("directorInSeg", [["billing", "Under the poster"], ["top", "Top line"]], "directorIn", (id, name) => name);
   seg("handlePosSeg", Object.entries(HANDLE_POS), "handlePos", (id, name) => name);
   seg("ratioSeg", Object.entries(RATIOS), "ratio", (id, m) => `${id}<small>${m.name}</small>`);
+  seg("shapeSeg", [["poster", "Poster<small>2:3</small>"], ["scene", "Scene<small>a frame from the film</small>"]], "shape", (id, name) => name);
+  seg("sceneSeg", Object.entries(SCENES), "scene", (id, m) => `${m.name}<small>${m.sub}</small>`);
+  document.getElementById("sceneField").hidden = state.shape !== "scene";
   seg("layoutSeg", Object.entries(LAYOUTS), "layout", (id, m) => `${m.name}<small>${isWide() ? m.wide : m.tall}</small>`);
   const g = document.getElementById("presetGrid"); g.innerHTML = "";
   for (const [id, p] of Object.entries(PRESETS)) {
@@ -1829,16 +1858,16 @@ const posterAt = e => { if (coverOn() || !posterOrig) return null; const p = can
 const coverStillOn = () => coverOn() && window.Cover?.stillFraming?.();
 // Move the poster's crop so the picture follows the cursor by (dx, dy) canvas px, in a frame drawn hit.w wide.
 function panPoster(dx, dy, hit) {
-  const f = state.frame, iw = posterOrig.width, ih = posterOrig.height, { sw, sh } = frameRect(iw, ih, f), cl = v => Math.min(1, Math.max(0, v));
+  const f = state.frame, iw = posterOrig.width, ih = posterOrig.height, { sw, sh } = frameRect(iw, ih, f, hit.ar), cl = v => Math.min(1, Math.max(0, v));
   if (iw - sw > 0.5) f.x = cl(f.x - dx * sw / hit.w / (iw - sw));
   if (ih - sh > 0.5) f.y = cl(f.y - dy * sh / hit.h / (ih - sh));
 }
 // Zoom by k, keeping the point under the cursor (u, v: 0..1 across the frame) where it is.
-function zoomPoster(k, u = 0.5, v = 0.5) {
-  const f = state.frame, iw = posterOrig.width, ih = posterOrig.height, a = frameRect(iw, ih, f);
+function zoomPoster(k, u = 0.5, v = 0.5, ar = 2 / 3) {
+  const f = state.frame, iw = posterOrig.width, ih = posterOrig.height, a = frameRect(iw, ih, f, ar);
   const px = a.sx + u * a.sw, py = a.sy + v * a.sh;
   f.zoom = Math.min(FRAME_MAX, Math.max(1, f.zoom * k));
-  const b = frameRect(iw, ih, f), cl = x => Math.min(1, Math.max(0, x));
+  const b = frameRect(iw, ih, f, ar), cl = x => Math.min(1, Math.max(0, x));
   f.x = iw - b.sw > 0.5 ? cl((px - u * b.sw) / (iw - b.sw)) : 0.5;
   f.y = ih - b.sh > 0.5 ? cl((py - v * b.sh) / (ih - b.sh)) : 0.5;
 }
@@ -1864,7 +1893,7 @@ preview.addEventListener("pointermove", e => {
 for (const ev of ["pointerup", "pointercancel"]) preview.addEventListener(ev, () => { if (frameDrag) preview.style.cursor = ""; frameDrag = null; });
 preview.addEventListener("wheel", e => {
   const hit = posterAt(e), k = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)); // ctrlKey: a trackpad pinch
-  if (hit) { const p = canvasPt(e); zoomPoster(k, (p.x - hit.x) / hit.w, (p.y - hit.y) / hit.h); reframe(); }
+  if (hit) { const p = canvasPt(e); zoomPoster(k, (p.x - hit.x) / hit.w, (p.y - hit.y) / hit.h, hit.ar); reframe(); }
   else if (coverStillOn()) { const p = canvasPt(e); window.Cover.zoomStill(k, p.x / preview.width, p.y / preview.height); }
   else return;
   e.preventDefault();
